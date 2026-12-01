@@ -9,6 +9,7 @@ import {
   buildSpreadsheetHeaders,
   buildSpreadsheetRow,
 } from './scoring';
+import { computeLjkPGColumns, matchSubjectBubble } from './ljkTemplateConfig';
 import type { ExamConfig, StudentRecord } from '../types';
 
 const sampleConfig: ExamConfig = {
@@ -126,3 +127,20 @@ test('buildSpreadsheetHeaders and buildSpreadsheetRow match column count', () =>
   assert.equal(row[1], '1001');
   assert.equal(row[4], 'Belum Scan');
 });
+
+test('computeLjkPGColumns splits 50 slots into 4 columns matching LJK Sumatif (1-13, 14-26, 27-39, 40-50)', () => {
+  const cols = computeLjkPGColumns(50);
+  assert.equal(cols.length, 4);
+  assert.deepEqual(cols[0], { startNumber: 1, endNumber: 13, count: 13 });
+  assert.deepEqual(cols[1], { startNumber: 14, endNumber: 26, count: 13 });
+  assert.deepEqual(cols[2], { startNumber: 27, endNumber: 39, count: 13 });
+  assert.deepEqual(cols[3], { startNumber: 40, endNumber: 50, count: 11 });
+});
+
+test('matchSubjectBubble maps exam subject names to LJK subject list', () => {
+  assert.equal(matchSubjectBubble('IPA Terpadu'), 'IPA Terpadu');
+  assert.equal(matchSubjectBubble('Ilmu Pengetahuan Alam (IPA)'), 'IPA Terpadu');
+  assert.equal(matchSubjectBubble('Matematika Wajib'), 'Matematika');
+  assert.equal(matchSubjectBubble('Pendidikan Agama Islam'), 'Pendidikan Agama Islam');
+});
+

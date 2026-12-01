@@ -71,6 +71,36 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
     onUpdateConfig({ ...config, pgQuestions: filtered });
   };
 
+  const handleApply50PGPreset = () => {
+    const pattern: PGOption[] = ['A', 'C', 'B', 'D', 'A', 'D', 'C', 'B'];
+    const pg50: PGQuestionKey[] = Array.from({ length: 50 }, (_, idx) => {
+      const existing = config.pgQuestions[idx];
+      const safeAnswer: PGOption =
+        existing && existing.answer !== 'E'
+          ? existing.answer
+          : pattern[idx % pattern.length];
+      return {
+        number: idx + 1,
+        answer: safeAnswer,
+        weight: 1.4,
+      };
+    });
+    const nextEssay =
+      config.essayQuestions.length > 0
+        ? config.essayQuestions.map((e, i) =>
+            i < 2 ? { ...e, weight: 15 } : e,
+          )
+        : config.essayQuestions;
+    onUpdateConfig({
+      ...config,
+      pgOptionsCount: 4,
+      pgQuestions: pg50,
+      essayQuestions: nextEssay,
+    });
+    setBulkKeysInput(pg50.map((q) => q.answer).join(','));
+    setBulkWeight(1.4);
+  };
+
   const handleAddEssay = () => {
     onUpdateConfig({
       ...config,
@@ -226,14 +256,23 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                 Klik huruf kunci jawaban atau atur bobot tiap nomor.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleAddPG}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Soal PG
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleApply50PGPreset}
+                className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100 whitespace-nowrap"
+              >
+                Preset 50 PG (A–D)
+              </button>
+              <button
+                type="button"
+                onClick={handleAddPG}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Soal PG
+              </button>
+            </div>
           </div>
 
           {/* Bulk PG Helper */}

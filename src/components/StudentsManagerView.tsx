@@ -90,8 +90,9 @@ export function StudentsManagerView({
       return;
     }
 
+    const safeNis = cleanNis.replace(/[^a-zA-Z0-9_-]/g, '_');
     const next: StudentRecord = {
-      id: `stu-${cleanNis}-${Date.now()}`,
+      id: `stu-${safeNis}-${Date.now()}`,
       nis: cleanNis,
       name: cleanName,
       className: cleanClass,

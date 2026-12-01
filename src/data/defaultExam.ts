@@ -3,20 +3,20 @@ import type { ExamConfig, StudentRecord } from '../types';
 export const DEFAULT_EXAM_CONFIG: ExamConfig = {
   id: 'exam-uts-2026',
   title: 'Penilaian Tengah Semester Genap',
-  subject: 'Ilmu Pengetahuan Alam (IPA)',
+  subject: 'IPA Terpadu',
   passingGrade: 75,
-  pgOptionsCount: 5,
+  pgOptionsCount: 4,
   pgQuestions: [
     { number: 1, answer: 'A', weight: 6 },
     { number: 2, answer: 'C', weight: 6 },
     { number: 3, answer: 'B', weight: 6 },
     { number: 4, answer: 'D', weight: 6 },
-    { number: 5, answer: 'E', weight: 6 },
+    { number: 5, answer: 'D', weight: 6 },
     { number: 6, answer: 'B', weight: 6 },
     { number: 7, answer: 'A', weight: 6 },
     { number: 8, answer: 'D', weight: 6 },
     { number: 9, answer: 'C', weight: 6 },
-    { number: 10, answer: 'E', weight: 6 },
+    { number: 10, answer: 'A', weight: 6 },
   ],
   essayQuestions: [
     {

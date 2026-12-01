@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { Download } from 'lucide-react';
 import { DEFAULT_EXAM_CONFIG, DEFAULT_STUDENTS } from './data/defaultExam';
@@ -15,6 +15,15 @@ import {
   signOutGoogle,
 } from './services/firebaseAuth';
 import {
+  ensureWorkspaceAndExam,
+  saveExamToFirestore,
+  subscribeExam,
+  subscribeStudents,
+  syncRosterChangesToFirestore,
+  testFirestoreConnection,
+  upsertStudentToFirestore,
+} from './services/firebaseDb';
+import {
   createGoogleSpreadsheet,
   syncAllStudentsToGoogleSheet,
   upsertStudentToGoogleSheet,
@@ -30,10 +39,27 @@ import { ScannerWorkspace } from './components/ScannerWorkspace';
 import { StudentsManagerView } from './components/StudentsManagerView';
 import { AnswerKeyEditorView } from './components/AnswerKeyEditorView';
 import { SpreadsheetHubView } from './components/SpreadsheetHubView';
+import {
+  DEFAULT_LJK_TEMPLATE,
+  type LjkTemplateSettings,
+} from './utils/ljkTemplateConfig';
 
 const STORAGE_EXAM_KEY = 'ljkscan_exam_config_v1';
 const STORAGE_STUDENTS_KEY = 'ljkscan_students_v1';
 const STORAGE_SHEET_META_KEY = 'ljkscan_sheet_meta_v1';
+const STORAGE_TEMPLATE_KEY = 'ljkscan_template_v1';
+
+function loadInitialTemplate(): LjkTemplateSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_TEMPLATE_KEY);
+    if (raw) {
+      return { ...DEFAULT_LJK_TEMPLATE, ...(JSON.parse(raw) as Partial<LjkTemplateSettings>) };
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return DEFAULT_LJK_TEMPLATE;
+}
 
 function loadInitialExam(): ExamConfig {
   try {
@@ -78,6 +104,7 @@ function loadInitialSheetMeta(): GoogleSheetConnection | null {
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('scanner');
   const [examConfig, setExamConfig] = useState<ExamConfig>(loadInitialExam);
+  const [ljkTemplate, setLjkTemplate] = useState<LjkTemplateSettings>(loadInitialTemplate);
   const [students, setStudents] = useState<StudentRecord[]>(loadInitialStudents);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(() => {
     const initial = loadInitialStudents();
@@ -93,19 +120,116 @@ export default function App() {
   );
   const [linkedExcel, setLinkedExcel] = useState<LinkedExcelHandle | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [firestoreReady, setFirestoreReady] = useState(false);
+
+  const examSaveTimerRef = useRef<number | null>(null);
+  const latestExamRef = useRef(examConfig);
+  const latestStudentsRef = useRef(students);
+  const latestSheetRef = useRef(sheetConnection);
+
+  latestExamRef.current = examConfig;
+  latestStudentsRef.current = students;
+  latestSheetRef.current = sheetConnection;
 
   useEffect(() => {
-    const unsub = initGoogleAuth(
-      (user, token) => {
-        setGoogleUser(user);
-        setAccessToken(token);
-      },
-      () => {
-        setAccessToken(null);
-      },
-    );
+    testFirestoreConnection();
+    const unsub = initGoogleAuth((user, token) => {
+      setGoogleUser(user);
+      setAccessToken(token);
+      if (!user) {
+        setFirestoreReady(false);
+      }
+    });
     return () => unsub();
   }, []);
+
+  // Firestore workspace bootstrap & real-time listeners
+  useEffect(() => {
+    if (!googleUser || !googleUser.emailVerified) {
+      return;
+    }
+
+    let cancelled = false;
+    let unsubExam: (() => void) | undefined;
+    let unsubStudents: (() => void) | undefined;
+
+    const formatFirestoreUiError = (err: Error) => {
+      const msg = err.message || '';
+      if (msg.includes('Quota exceeded')) {
+        return 'Kuota harian Firestore telah tercapai dan akan direset keesokan harinya.';
+      }
+      return msg;
+    };
+
+    (async () => {
+      try {
+        const examId = await ensureWorkspaceAndExam(
+          googleUser,
+          latestExamRef.current,
+          latestStudentsRef.current,
+        );
+        if (cancelled) return;
+        setFirestoreReady(true);
+
+        unsubExam = subscribeExam(
+          googleUser.uid,
+          examId,
+          (remoteExam, remoteSheetMeta) => {
+            setExamConfig(remoteExam);
+            if (remoteSheetMeta?.spreadsheetId) {
+              setSheetConnection((prev) => ({
+                spreadsheetId: remoteSheetMeta.spreadsheetId!,
+                spreadsheetTitle: remoteSheetMeta.spreadsheetTitle || prev?.spreadsheetTitle || 'Google Sheet',
+                spreadsheetUrl: remoteSheetMeta.spreadsheetUrl || prev?.spreadsheetUrl || '',
+                sheetTitle: remoteSheetMeta.sheetTitle || prev?.sheetTitle || 'Rekap Nilai',
+                availableSheets: prev?.availableSheets || [remoteSheetMeta.sheetTitle || 'Rekap Nilai'],
+                autoSync: prev?.autoSync ?? false,
+                lastSyncedAt: prev?.lastSyncedAt,
+              }));
+            }
+          },
+          (err) => setGlobalError(formatFirestoreUiError(err)),
+        );
+
+        unsubStudents = subscribeStudents(
+          googleUser.uid,
+          examId,
+          (remoteStudents) => {
+            setStudents((prev) =>
+              remoteStudents.map((rs) => {
+                const localMatch = prev.find((p) => p.id === rs.id);
+                if (rs.result && localMatch?.result?.imagePreviewDataUrl) {
+                  return {
+                    ...rs,
+                    result: {
+                      ...rs.result,
+                      imagePreviewDataUrl: localMatch.result.imagePreviewDataUrl,
+                    },
+                  };
+                }
+                return rs;
+              }),
+            );
+          },
+          (err) => setGlobalError(formatFirestoreUiError(err)),
+        );
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setGlobalError(
+            err instanceof Error
+              ? formatFirestoreUiError(err)
+              : 'Gagal menghubungkan ke Cloud Firestore.',
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      unsubExam?.();
+      unsubStudents?.();
+    };
+  }, [googleUser]);
 
   // Persist exam config
   useEffect(() => {
@@ -136,6 +260,15 @@ export default function App() {
       }
     }
   }, [students]);
+
+  // Persist LJK template customization
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_TEMPLATE_KEY, JSON.stringify(ljkTemplate));
+    } catch {
+      // ignore
+    }
+  }, [ljkTemplate]);
 
   // Persist Google Sheet metadata (never tokens)
   useEffect(() => {
@@ -184,14 +317,56 @@ export default function App() {
     setAccessToken(null);
   };
 
+  const handleUpdateExamConfig = (next: ExamConfig) => {
+    setExamConfig(next);
+    if (googleUser && firestoreReady) {
+      if (examSaveTimerRef.current) {
+        window.clearTimeout(examSaveTimerRef.current);
+      }
+      examSaveTimerRef.current = window.setTimeout(() => {
+        saveExamToFirestore(googleUser.uid, next, latestSheetRef.current).catch((err) => {
+          setGlobalError(
+            err instanceof Error ? err.message : 'Gagal menyimpan kunci ujian ke Firestore.',
+          );
+        });
+      }, 450);
+    }
+  };
+
+  const handleUpdateStudents = (next: StudentRecord[]) => {
+    const prev = students;
+    setStudents(next);
+    if (googleUser && firestoreReady) {
+      syncRosterChangesToFirestore(googleUser.uid, examConfig.id, prev, next).catch((err) => {
+        setGlobalError(
+          err instanceof Error ? err.message : 'Gagal menyinkronkan data siswa ke Firestore.',
+        );
+      });
+    }
+  };
+
   const handleCreateSpreadsheet = async (title: string) => {
     if (!accessToken) {
       throw new Error('Silakan masuk dengan Google terlebih dahulu.');
     }
     const conn = await createGoogleSpreadsheet(accessToken, title, examConfig);
     setSheetConnection(conn);
+    if (googleUser && firestoreReady) {
+      await saveExamToFirestore(googleUser.uid, examConfig, conn);
+    }
     if (students.length > 0) {
       await syncAllStudentsToGoogleSheet(accessToken, conn, students, examConfig);
+    }
+  };
+
+  const handleConnectSpreadsheet = (conn: GoogleSheetConnection) => {
+    setSheetConnection(conn);
+    if (googleUser && firestoreReady) {
+      saveExamToFirestore(googleUser.uid, examConfig, conn).catch((err) => {
+        setGlobalError(
+          err instanceof Error ? err.message : 'Gagal menyimpan tautan spreadsheet ke Firestore.',
+        );
+      });
     }
   };
 
@@ -202,7 +377,13 @@ export default function App() {
     await syncAllStudentsToGoogleSheet(accessToken, sheetConnection, students, examConfig);
     const now = new Date().toISOString();
     setSheetConnection((prev) => (prev ? { ...prev, lastSyncedAt: now } : prev));
-    setStudents((prev) => prev.map((s) => ({ ...s, syncedToSheetAt: now })));
+    const stamped = students.map((s) => ({ ...s, syncedToSheetAt: now }));
+    setStudents(stamped);
+    if (googleUser && firestoreReady) {
+      for (const s of stamped) {
+        upsertStudentToFirestore(googleUser.uid, examConfig.id, s).catch(() => {});
+      }
+    }
   };
 
   const handleManualSyncStudentToSheet = async (student: StudentRecord) => {
@@ -219,9 +400,13 @@ export default function App() {
     );
     const now = new Date().toISOString();
     setSheetConnection((prev) => (prev ? { ...prev, lastSyncedAt: now } : prev));
+    const updatedStudent = { ...student, syncedToSheetAt: now };
     setStudents((prev) =>
-      prev.map((s) => (s.id === student.id ? { ...s, syncedToSheetAt: now } : s)),
+      prev.map((s) => (s.id === student.id ? updatedStudent : s)),
     );
+    if (googleUser && firestoreReady) {
+      await upsertStudentToFirestore(googleUser.uid, examConfig.id, updatedStudent);
+    }
   };
 
   const handleSaveStudentResult = async (
@@ -244,6 +429,16 @@ export default function App() {
     });
 
     setStudents(nextStudents);
+
+    if (updatedTarget && googleUser && firestoreReady) {
+      upsertStudentToFirestore(googleUser.uid, examConfig.id, updatedTarget).catch((err) => {
+        setGlobalError(
+          err instanceof Error
+            ? `Hasil tersimpan lokal, gagal menyimpan ke Firestore: ${err.message}`
+            : 'Gagal menyimpan ke Firestore.',
+        );
+      });
+    }
 
     // Real-time Excel file write if linked
     if (linkedExcel) {
@@ -275,13 +470,17 @@ export default function App() {
         );
         const now = new Date().toISOString();
         setSheetConnection((prev) => (prev ? { ...prev, lastSyncedAt: now } : prev));
+        const syncedStudent = { ...(updatedTarget as StudentRecord), syncedToSheetAt: now };
         setStudents((prev) =>
-          prev.map((s) => (s.id === studentId ? { ...s, syncedToSheetAt: now } : s)),
+          prev.map((s) => (s.id === studentId ? syncedStudent : s)),
         );
+        if (googleUser && firestoreReady) {
+          upsertStudentToFirestore(googleUser.uid, examConfig.id, syncedStudent).catch(() => {});
+        }
       } catch (err: unknown) {
         setGlobalError(
           err instanceof Error
-            ? `Hasil scan tersimpan lokal, namun sinkronisasi Google Sheets gagal: ${err.message}`
+            ? `Hasil scan tersimpan, namun sinkronisasi Google Sheets gagal: ${err.message}`
             : 'Sinkronisasi Google Sheets gagal.',
         );
       }
@@ -435,6 +634,8 @@ export default function App() {
               <ScannerWorkspace
                 student={selectedStudent}
                 examConfig={examConfig}
+                templateSettings={ljkTemplate}
+                onUpdateTemplateSettings={setLjkTemplate}
                 sheetConnection={sheetConnection}
                 hasGoogleToken={Boolean(accessToken)}
                 onSaveStudentResult={handleSaveStudentResult}
@@ -451,7 +652,7 @@ export default function App() {
           <StudentsManagerView
             students={students}
             examConfig={examConfig}
-            onUpdateStudents={setStudents}
+            onUpdateStudents={handleUpdateStudents}
             onJumpToScan={(studentId) => {
               setSelectedStudentId(studentId);
               setActiveView('scanner');
@@ -462,7 +663,7 @@ export default function App() {
         {activeView === 'keys' && (
           <AnswerKeyEditorView
             config={examConfig}
-            onUpdateConfig={setExamConfig}
+            onUpdateConfig={handleUpdateExamConfig}
           />
         )}
 
@@ -478,7 +679,7 @@ export default function App() {
             onGoogleSignIn={handleGoogleSignIn}
             onGoogleSignOut={handleGoogleSignOut}
             onCreateSpreadsheet={handleCreateSpreadsheet}
-            onConnectSpreadsheet={(conn) => setSheetConnection(conn)}
+            onConnectSpreadsheet={handleConnectSpreadsheet}
             onToggleAutoSync={(nextVal) =>
               setSheetConnection((prev) =>
                 prev ? { ...prev, autoSync: nextVal } : prev,

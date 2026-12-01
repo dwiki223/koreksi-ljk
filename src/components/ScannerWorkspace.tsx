@@ -4,6 +4,8 @@ import {
   Check,
   Download,
   FileSpreadsheet,
+  FileText,
+  LayoutTemplate,
   Loader2,
   Printer,
   RefreshCw,
@@ -26,11 +28,15 @@ import {
   roundScore,
 } from '../utils/scoring';
 import { generateLjkSheetImage } from '../utils/ljkSampleGenerator';
+import type { LjkTemplateSettings } from '../utils/ljkTemplateConfig';
 import { ConfirmDialog } from './ConfirmDialog';
+import { LjkFormatModal } from './LjkFormatModal';
 
 interface ScannerWorkspaceProps {
   student: StudentRecord | null;
   examConfig: ExamConfig;
+  templateSettings: LjkTemplateSettings;
+  onUpdateTemplateSettings: (next: LjkTemplateSettings) => void;
   sheetConnection: GoogleSheetConnection | null;
   hasGoogleToken: boolean;
   onSaveStudentResult: (studentId: string, result: StudentScanResult) => Promise<void>;
@@ -45,6 +51,8 @@ const ALL_OPTIONS: PGOption[] = ['A', 'B', 'C', 'D', 'E'];
 export function ScannerWorkspace({
   student,
   examConfig,
+  templateSettings,
+  onUpdateTemplateSettings,
   sheetConnection,
   hasGoogleToken,
   onSaveStudentResult,
@@ -59,6 +67,7 @@ export function ScannerWorkspace({
 
   const [stagedImageUrl, setStagedImageUrl] = useState<string | null>(null);
   const [stagedMimeType, setStagedMimeType] = useState<string>('image/png');
+  const [stagedFileName, setStagedFileName] = useState<string>('');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
@@ -67,6 +76,7 @@ export function ScannerWorkspace({
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [confirmSheetWriteOpen, setConfirmSheetWriteOpen] = useState(false);
   const [isSyncingSheet, setIsSyncingSheet] = useState(false);
+  const [formatModalOpen, setFormatModalOpen] = useState(false);
 
   const { pgMax, essayMax, totalMax } = computeMaxScore(examConfig);
   const visibleOptions = ALL_OPTIONS.slice(0, examConfig.pgOptionsCount);
@@ -139,8 +149,13 @@ export function ScannerWorkspace({
   const handleFileUpload = (file: File | undefined) => {
     if (!file) return;
     setScanError(null);
-    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
-    const mime = allowed.has(file.type) ? file.type : 'image/jpeg';
+    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
+    const mime = allowed.has(file.type)
+      ? file.type
+      : file.name.toLowerCase().endsWith('.pdf')
+        ? 'application/pdf'
+        : 'image/jpeg';
+    setStagedFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -154,13 +169,14 @@ export function ScannerWorkspace({
   const handleGenerateDemoSheet = () => {
     if (!student) return;
     setScanError(null);
-    const dataUrl = generateLjkSheetImage(examConfig, student, 'filled-demo');
+    const dataUrl = generateLjkSheetImage(examConfig, student, 'filled-demo', templateSettings);
     setStagedImageUrl(dataUrl);
     setStagedMimeType('image/png');
+    setStagedFileName('');
   };
 
   const handleDownloadBlankTemplate = () => {
-    const dataUrl = generateLjkSheetImage(examConfig, null, 'blank-template');
+    const dataUrl = generateLjkSheetImage(examConfig, null, 'blank-template', templateSettings);
     const a = document.createElement('a');
     a.href = dataUrl;
     a.download = `template-ljk-${examConfig.subject.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
@@ -199,7 +215,7 @@ export function ScannerWorkspace({
         scannedAt: payload.scannedAt || new Date().toISOString(),
         detectedSheetName: payload.detectedSheetName || '',
         detectedSheetNis: payload.detectedSheetNis || '',
-        imagePreviewDataUrl: stagedImageUrl,
+        imagePreviewDataUrl: stagedMimeType === 'application/pdf' ? undefined : stagedImageUrl,
         pgResults: payload.pgResults || [],
         essayResults: payload.essayResults || [],
         pgScore: Number(payload.pgScore) || 0,
@@ -392,37 +408,39 @@ export function ScannerWorkspace({
         {/* Upload & Scan Controls */}
         <div className="mt-5 border-t border-slate-200 pt-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/jpeg,image/png,image/webp,application/pdf"
                 className="hidden"
                 onChange={(e) => handleFileUpload(e.target.files?.[0])}
               />
               <button
                 type="button"
+                aria-label="Unggah Foto atau PDF LJK"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
               >
                 <Upload className="h-3.5 w-3.5" />
-                Unggah Foto / Scan LJK
+                Unggah LJK
               </button>
 
               {!cameraActive ? (
                 <button
                   type="button"
+                  aria-label="Buka Kamera Langsung"
                   onClick={startCamera}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                 >
                   <Camera className="h-3.5 w-3.5" />
-                  Kamera Langsung
+                  Kamera
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={stopCamera}
-                  className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
                 >
                   <X className="h-3.5 w-3.5" />
                   Tutup Kamera
@@ -435,7 +453,16 @@ export function ScannerWorkspace({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
               >
                 <Sparkles className="h-3.5 w-3.5 text-teal-700" />
-                Buat Sampel LJK
+                Sampel LJK
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFormatModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <LayoutTemplate className="h-3.5 w-3.5 text-teal-700" />
+                Format LJK
               </button>
 
               <button
@@ -444,7 +471,7 @@ export function ScannerWorkspace({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap"
               >
                 <Printer className="h-3.5 w-3.5" />
-                Unduh LJK Kosong
+                Unduh Kosong
               </button>
             </div>
 
@@ -570,14 +597,26 @@ export function ScannerWorkspace({
           </div>
 
           {stagedImageUrl ? (
-            <div className="mt-4 overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-              <img
-                src={stagedImageUrl}
-                alt={`Lembar jawaban ${student.name}`}
-                referrerPolicy="no-referrer"
-                className="max-h-[580px] w-full object-contain"
-              />
-            </div>
+            stagedMimeType === 'application/pdf' ? (
+              <div className="mt-4 flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-6 text-center">
+                <FileText className="h-10 w-10 text-teal-700" />
+                <p className="mt-3 text-sm font-semibold text-slate-900">
+                  {stagedFileName || 'Lembar Jawaban (PDF)'}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Berkas PDF LJK siap dipindai langsung menggunakan Gemini OCR.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                <img
+                  src={stagedImageUrl}
+                  alt={`Lembar jawaban ${student.name}`}
+                  referrerPolicy="no-referrer"
+                  className="max-h-[580px] w-full object-contain"
+                />
+              </div>
+            )
           ) : (
             <div
               onDragOver={(e) => e.preventDefault()}
@@ -589,10 +628,10 @@ export function ScannerWorkspace({
             >
               <Upload className="h-8 w-8 text-slate-400" />
               <p className="mt-3 text-sm font-medium text-slate-800">
-                Seret foto LJK ke sini, ambil lewat kamera, atau buat sampel LJK
+                Seret foto/PDF LJK ke sini, ambil lewat kamera, atau buat sampel LJK
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Mendukung format JPG, PNG, dan WebP untuk koreksi PG serta tulisan tangan Essay.
+                Mendukung format JPG, PNG, WebP, dan PDF untuk koreksi PG serta tulisan tangan Essay.
               </p>
               <button
                 type="button"
@@ -815,6 +854,14 @@ export function ScannerWorkspace({
         loading={isSyncingSheet}
         onConfirm={handleConfirmManualSheetWrite}
         onCancel={() => setConfirmSheetWriteOpen(false)}
+      />
+
+      <LjkFormatModal
+        open={formatModalOpen}
+        examConfig={examConfig}
+        template={templateSettings}
+        onUpdateTemplate={onUpdateTemplateSettings}
+        onClose={() => setFormatModalOpen(false)}
       />
     </div>
   );

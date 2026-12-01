@@ -162,13 +162,15 @@ export function SpreadsheetHubView({
               </p>
             </div>
 
-            {googleUser && accessToken ? (
+            {googleUser ? (
               <div className="flex items-center gap-3">
                 <div className="text-right">
                   <p className="text-xs font-medium text-slate-900">
                     {googleUser.displayName || googleUser.email}
                   </p>
-                  <p className="text-xs text-slate-500">{googleUser.email}</p>
+                  <p className="text-xs text-emerald-700">
+                    Cloud Firestore aktif · {googleUser.email}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -230,13 +232,31 @@ export function SpreadsheetHubView({
           )}
 
           {!accessToken ? (
-            <div className="mt-5 rounded-lg bg-slate-50 p-5 text-left">
-              <p className="text-sm font-medium text-slate-800">
-                Masuk dengan Google untuk menyinkronkan Google Sheets
-              </p>
-              <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                Setelah masuk, Anda dapat membuat Google Sheet baru secara otomatis atau menghubungkan URL Google Sheet yang sudah ada.
-              </p>
+            <div className="mt-5 rounded-lg bg-slate-50 p-5 text-left space-y-3">
+              <div>
+                <p className="text-sm font-medium text-slate-800">
+                  {googleUser
+                    ? 'Otorisasi Sesi Google Sheets Diperlukan'
+                    : 'Masuk dengan Google untuk Sinkronisasi Cloud & Google Sheets'}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  {googleUser
+                    ? 'Data ujian dan nilai siswa sudah tersimpan di Firestore. Klik tombol di bawah untuk mengaktifkan akses penulisan real-time ke Google Sheets pada sesi ini.'
+                    : 'Masuk dengan akun Google untuk menyimpan data ujian dan nilai siswa ke Cloud Firestore serta membuat atau menyinkronkan Google Sheets secara real-time.'}
+                </p>
+              </div>
+              {googleUser && (
+                <button
+                  type="button"
+                  disabled={isLoggingIn}
+                  onClick={onGoogleSignIn}
+                  className="gsi-material-button"
+                >
+                  <div className="gsi-material-button-content-wrapper">
+                    <span>{isLoggingIn ? 'Menghubungkan...' : 'Aktifkan Akses Google Sheets'}</span>
+                  </div>
+                </button>
+              )}
             </div>
           ) : (
             <div className="mt-5 space-y-5">

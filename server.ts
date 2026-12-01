@@ -10,7 +10,7 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
 const VALID_OPTIONS = new Set(['A', 'B', 'C', 'D', 'E']);
 
 interface PGQuestionInput {
@@ -91,7 +91,7 @@ async function startServer() {
       }
 
       if (typeof mimeType !== 'string' || !ALLOWED_MIME_TYPES.has(mimeType)) {
-        res.status(400).json({ error: 'Format gambar harus JPG, PNG, atau WebP.' });
+        res.status(400).json({ error: 'Format berkas harus JPG, PNG, WebP, atau PDF.' });
         return;
       }
 
@@ -127,11 +127,11 @@ async function startServer() {
       const pgInstructions = pgQuestions.length
         ? `Pilihan Ganda (PG) sebanyak ${pgQuestions.length} soal (nomor ${pgQuestions
             .map((q) => q.number)
-            .join(', ')}), pilihan A sampai ${pgOptionsCount === 4 ? 'D' : 'E'}. Deteksi bulatan/lingkaran yang paling gelap/penuh atau tanda silang/centang jelas pada setiap nomor. Jika kosong atau ragu ganda, isi "" dan confidence "low".`
+            .join(', ')}), pilihan A sampai ${pgOptionsCount === 4 ? 'D' : 'E'} (pada lembar LJK tercetak dalam 4 kolom vertikal berlabel huruf kecil a–${pgOptionsCount === 4 ? 'd' : 'e'}, misal kolom 1: 1–13, kolom 2: 14–26, kolom 3: 27–39, kolom 4: 40–50). Deteksi bulatan yang dihitamkan/diisi penuh pada setiap nomor (abaikan bulatan yang dicoret/dihapus jika ada bulatan lain yang lebih gelap sebagai koreksi). Konversi huruf ke huruf kapital (A–${pgOptionsCount === 4 ? 'D' : 'E'}). Jika kosong atau ragu ganda, isi "" dan confidence "low".`
         : 'Tidak ada soal Pilihan Ganda.';
 
       const essayInstructions = essayQuestions.length
-        ? `Soal Essay sebanyak ${essayQuestions.length} nomor:\n` +
+        ? `Soal Essay sebanyak ${essayQuestions.length} nomor (tertulis di bagian "B. JAWABAN SOAL ESSAY" di kiri bawah maupun area bergaris pada sisi kanan lembar LJK):\n` +
           essayQuestions
             .map(
               (eq) =>
@@ -140,82 +140,107 @@ async function startServer() {
             .join('\n')
         : 'Tidak ada soal Essay.';
 
-      const promptText = `Anda adalah sistem OCR dan korektor ujian otomatis berpresisi tinggi untuk Lembar Jawaban Komputer (LJK) dan jawaban Essay tulisan tangan/cetak.
+      const promptText = `Anda adalah sistem OCR dan korektor ujian otomatis berpresisi tinggi untuk Lembar Jawaban Komputer (LJK) format 2 sisi lanskap (bagian kiri: kop sekolah, Nomor Peserta bulatan 0-9, Mata Pelajaran, Nama huruf cetak, Kelas/Tanggal, serta Bagian A Pilihan Ganda 4 kolom; bagian kiri-bawah & kanan: Bagian B Jawaban Soal Essay bergaris).
 Siswa yang sedang dikoreksi: ${studentName || '-'} (NIS: ${studentNis || '-'}).
 
 Tugas Anda:
-1. Baca nama siswa dan NIS yang tertera pada lembar jawaban jika ada.
+1. Baca nama siswa (kotak NAMA) dan Nomor Peserta / NIS (angka kotak maupun grid bulatan 0–9 pada NOMOR PESERTA) jika terisi pada lembar jawaban.
 2. ${pgInstructions}
 3. ${essayInstructions}
    Untuk setiap soal Essay: transkripsikan isi jawaban siswa seakurat mungkin dalam Bahasa Indonesia, lalu berikan nilai angka (suggestedScore) antara 0 hingga bobot maksimal soal tersebut secara objektif dan adil berdasarkan rubrik/kunci jawaban, disertai catatan evaluasi singkat (feedback) dalam Bahasa Indonesia.
 
 Kembalikan HANYA JSON sesuai schema.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: cleanBase64,
-              },
+      let response;
+      let lastGenError: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType,
+                    data: cleanBase64,
+                  },
+                },
+                {
+                  text: promptText,
+                },
+              ],
             },
-            {
-              text: promptText,
-            },
-          ],
-        },
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              detectedSheetName: {
-                type: Type.STRING,
-                description: 'Nama siswa yang terbaca pada header lembar jawaban.',
-              },
-              detectedSheetNis: {
-                type: Type.STRING,
-                description: 'NIS atau nomor peserta yang terbaca pada lembar jawaban.',
-              },
-              pgAnswers: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    number: { type: Type.INTEGER },
-                    answer: {
-                      type: Type.STRING,
-                      description: 'Huruf A, B, C, D, E atau string kosong jika kosong.',
-                    },
-                    confidence: {
-                      type: Type.STRING,
-                      description: 'high, medium, atau low',
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  detectedSheetName: {
+                    type: Type.STRING,
+                    description: 'Nama siswa yang terbaca pada header lembar jawaban.',
+                  },
+                  detectedSheetNis: {
+                    type: Type.STRING,
+                    description: 'NIS atau nomor peserta yang terbaca pada lembar jawaban.',
+                  },
+                  pgAnswers: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        number: { type: Type.INTEGER },
+                        answer: {
+                          type: Type.STRING,
+                          description: 'Huruf A, B, C, D, E atau string kosong jika kosong.',
+                        },
+                        confidence: {
+                          type: Type.STRING,
+                          description: 'high, medium, atau low',
+                        },
+                      },
+                      required: ['number', 'answer'],
                     },
                   },
-                  required: ['number', 'answer'],
-                },
-              },
-              essayAnswers: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    number: { type: Type.INTEGER },
-                    transcribedText: { type: Type.STRING },
-                    suggestedScore: { type: Type.NUMBER },
-                    feedback: { type: Type.STRING },
+                  essayAnswers: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        number: { type: Type.INTEGER },
+                        transcribedText: { type: Type.STRING },
+                        suggestedScore: { type: Type.NUMBER },
+                        feedback: { type: Type.STRING },
+                      },
+                      required: ['number', 'transcribedText', 'suggestedScore', 'feedback'],
+                    },
                   },
-                  required: ['number', 'transcribedText', 'suggestedScore', 'feedback'],
                 },
+                required: ['pgAnswers', 'essayAnswers'],
               },
             },
-            required: ['pgAnswers', 'essayAnswers'],
-          },
-        },
-      });
+          });
+          lastGenError = undefined;
+          break;
+        } catch (err: unknown) {
+          lastGenError = err;
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          const isTransient = rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE') || rawMsg.includes('429');
+          if (!isTransient || attempt === 1) {
+            if (isTransient) {
+              res.status(503).json({
+                error: 'Layanan OCR sedang sibuk sementara. Silakan klik "Scan & Koreksi OCR" sekali lagi dalam beberapa detik.',
+              });
+              return;
+            }
+            throw err;
+          }
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      }
+      if (lastGenError || !response) {
+        throw lastGenError ?? new Error('Gagal mendapatkan respon OCR.');
+      }
 
       const rawJson = (response.text ?? '{}').trim();
       let parsed: {

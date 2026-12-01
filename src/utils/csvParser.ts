@@ -148,13 +148,16 @@ export function mergeImportedStudents(
   imported: ParsedStudentRow[],
   mode: 'append' | 'replace',
 ): StudentRecord[] {
-  const toRecord = (row: ParsedStudentRow, idx: number): StudentRecord => ({
-    id: `stu-${row.nis}-${Date.now()}-${idx}`,
-    nis: row.nis,
-    name: row.name,
-    className: row.className,
-    status: 'pending',
-  });
+  const toRecord = (row: ParsedStudentRow, idx: number): StudentRecord => {
+    const safeNis = row.nis.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return {
+      id: `stu-${safeNis}-${Date.now()}-${idx}`,
+      nis: row.nis,
+      name: row.name,
+      className: row.className,
+      status: 'pending',
+    };
+  };
 
   if (mode === 'replace') {
     return imported.map(toRecord);

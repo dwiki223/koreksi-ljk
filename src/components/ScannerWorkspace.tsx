@@ -158,10 +158,41 @@ export function ScannerWorkspace({
     setStagedFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setStagedImageUrl(reader.result);
+      if (typeof reader.result !== 'string') return;
+      const rawDataUrl = reader.result;
+      if (mime === 'application/pdf') {
+        setStagedImageUrl(rawDataUrl);
         setStagedMimeType(mime);
+        return;
       }
+
+      // Normalize oversized raster uploads (e.g., 12MP phone photos) to max 1800px JPEG for rapid OCR
+      const img = new Image();
+      img.onload = () => {
+        const maxEdge = 1800;
+        const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+        if (scale < 1 || rawDataUrl.length > 700_000) {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            setStagedImageUrl(canvas.toDataURL('image/jpeg', 0.9));
+            setStagedMimeType('image/jpeg');
+            return;
+          }
+        }
+        setStagedImageUrl(rawDataUrl);
+        setStagedMimeType(mime);
+      };
+      img.onerror = () => {
+        setStagedImageUrl(rawDataUrl);
+        setStagedMimeType(mime);
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -169,9 +200,15 @@ export function ScannerWorkspace({
   const handleGenerateDemoSheet = () => {
     if (!student) return;
     setScanError(null);
-    const dataUrl = generateLjkSheetImage(examConfig, student, 'filled-demo', templateSettings);
+    const dataUrl = generateLjkSheetImage(
+      examConfig,
+      student,
+      'filled-demo',
+      templateSettings,
+      'image/jpeg',
+    );
     setStagedImageUrl(dataUrl);
-    setStagedMimeType('image/png');
+    setStagedMimeType('image/jpeg');
     setStagedFileName('');
   };
 

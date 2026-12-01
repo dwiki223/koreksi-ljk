@@ -27,9 +27,12 @@ interface SpreadsheetHubViewProps {
   examConfig: ExamConfig;
   googleUser: User | null;
   accessToken: string | null;
+  firestoreReady: boolean;
+  firestoreReachable: boolean | null;
   isLoggingIn: boolean;
   sheetConnection: GoogleSheetConnection | null;
   linkedExcel: LinkedExcelHandle | null;
+  onFirebaseSignIn: () => Promise<void>;
   onGoogleSignIn: () => Promise<void>;
   onGoogleSignOut: () => Promise<void>;
   onCreateSpreadsheet: (title: string) => Promise<void>;
@@ -45,9 +48,12 @@ export function SpreadsheetHubView({
   examConfig,
   googleUser,
   accessToken,
+  firestoreReady,
+  firestoreReachable,
   isLoggingIn,
   sheetConnection,
   linkedExcel,
+  onFirebaseSignIn,
   onGoogleSignIn,
   onGoogleSignOut,
   onCreateSpreadsheet,
@@ -168,8 +174,14 @@ export function SpreadsheetHubView({
                   <p className="text-xs font-medium text-slate-900">
                     {googleUser.displayName || googleUser.email}
                   </p>
-                  <p className="text-xs text-emerald-700">
-                    Cloud Firestore aktif · {googleUser.email}
+                  <p
+                    className={`text-xs ${
+                      firestoreReady ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {firestoreReady
+                      ? `Cloud Firestore terhubung · ${googleUser.email}`
+                      : `Menghubungkan Cloud Firestore... · ${googleUser.email}`}
                   </p>
                 </div>
                 <button
@@ -236,16 +248,30 @@ export function SpreadsheetHubView({
               <div>
                 <p className="text-sm font-medium text-slate-800">
                   {googleUser
-                    ? 'Otorisasi Sesi Google Sheets Diperlukan'
-                    : 'Masuk dengan Google untuk Sinkronisasi Cloud & Google Sheets'}
+                    ? firestoreReady
+                      ? 'Firebase Aktif — Aktifkan Akses Google Sheets'
+                      : 'Akun Google Masuk — Menghubungkan Firestore'
+                    : 'Hubungkan Cloud Firebase & Google Sheets'}
                 </p>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500">
                   {googleUser
-                    ? 'Data ujian dan nilai siswa sudah tersimpan di Firestore. Klik tombol di bawah untuk mengaktifkan akses penulisan real-time ke Google Sheets pada sesi ini.'
-                    : 'Masuk dengan akun Google untuk menyimpan data ujian dan nilai siswa ke Cloud Firestore serta membuat atau menyinkronkan Google Sheets secara real-time.'}
+                    ? 'Data ujian dan nilai siswa sudah tersinkron dengan Cloud Firestore. Klik tombol di bawah jika ingin mengaktifkan penulisan real-time ke Google Sheets.'
+                    : firestoreReachable === false
+                      ? 'Server Cloud Firestore tidak terjangkau saat ini. Periksa jaringan Anda lalu coba lagi.'
+                      : 'Pilih "Hubungkan Firebase" untuk sinkronisasi cloud Firestore saja, atau "Sign in with Google" untuk menghubungkan Firebase sekaligus Google Sheets.'}
                 </p>
               </div>
-              {googleUser && (
+              <div className="flex flex-wrap items-center gap-3">
+                {!googleUser && (
+                  <button
+                    type="button"
+                    disabled={isLoggingIn}
+                    onClick={onFirebaseSignIn}
+                    className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    {isLoggingIn ? 'Menghubungkan...' : 'Hubungkan Firebase'}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={isLoggingIn}
@@ -253,10 +279,16 @@ export function SpreadsheetHubView({
                   className="gsi-material-button"
                 >
                   <div className="gsi-material-button-content-wrapper">
-                    <span>{isLoggingIn ? 'Menghubungkan...' : 'Aktifkan Akses Google Sheets'}</span>
+                    <span>
+                      {isLoggingIn
+                        ? 'Menghubungkan...'
+                        : googleUser
+                          ? 'Aktifkan Akses Google Sheets'
+                          : 'Hubungkan Google Sheets'}
+                    </span>
                   </div>
                 </button>
-              )}
+              </div>
             </div>
           ) : (
             <div className="mt-5 space-y-5">

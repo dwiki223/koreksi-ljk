@@ -147,6 +147,7 @@ export function generateLjkSheetImage(
   student?: StudentRecord | null,
   mode: 'filled-demo' | 'blank-template' = 'filled-demo',
   template: LjkTemplateSettings = DEFAULT_LJK_TEMPLATE,
+  outputMime: 'image/png' | 'image/jpeg' = 'image/png',
 ): string {
   // Landscape 2-half sheet (~A4/F4 horizontal proportions)
   const width = 1800;
@@ -796,5 +797,7 @@ export function generateLjkSheetImage(
     });
   }
 
-  return canvas.toDataURL('image/png');
+  return outputMime === 'image/jpeg'
+    ? canvas.toDataURL('image/jpeg', 0.9)
+    : canvas.toDataURL('image/png');
 }

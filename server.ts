@@ -141,101 +141,143 @@ async function startServer() {
         : 'Tidak ada soal Essay.';
 
       const promptText = `Anda adalah sistem OCR dan korektor ujian otomatis berpresisi tinggi untuk Lembar Jawaban Komputer (LJK) format 2 sisi lanskap (bagian kiri: kop sekolah, Nomor Peserta bulatan 0-9, Mata Pelajaran, Nama huruf cetak, Kelas/Tanggal, serta Bagian A Pilihan Ganda 4 kolom; bagian kiri-bawah & kanan: Bagian B Jawaban Soal Essay bergaris).
-Siswa yang sedang dikoreksi: ${studentName || '-'} (NIS: ${studentNis || '-'}).
+Referensi siswa yang dipilih di aplikasi: ${studentName || '-'} (NIS: ${studentNis || '-'}).
+
+Aturan ketat anti-halusinasi:
+- HANYA laporkan huruf jawaban PG dan teks essay yang benar-benar terlihat di dalam gambar/PDF LJK.
+- JANGAN menyalin teks kunci/rubrik atau mengarang jawaban jika kolom pada gambar kosong atau tidak terbaca; isi answer="" (confidence="low") untuk PG kosong, dan transcribedText="" dengan suggestedScore=0 untuk Essay kosong.
 
 Tugas Anda:
-1. Baca nama siswa (kotak NAMA) dan Nomor Peserta / NIS (angka kotak maupun grid bulatan 0–9 pada NOMOR PESERTA) jika terisi pada lembar jawaban.
+1. Baca nama siswa (kotak NAMA) dan Nomor Peserta / NIS (angka kotak maupun grid bulatan 0–9 pada NOMOR PESERTA) jika tertulis pada lembar jawaban (jika kosong isi "").
 2. ${pgInstructions}
 3. ${essayInstructions}
-   Untuk setiap soal Essay: transkripsikan isi jawaban siswa seakurat mungkin dalam Bahasa Indonesia, lalu berikan nilai angka (suggestedScore) antara 0 hingga bobot maksimal soal tersebut secara objektif dan adil berdasarkan rubrik/kunci jawaban, disertai catatan evaluasi singkat (feedback) dalam Bahasa Indonesia.
+   Untuk setiap soal Essay: transkripsikan isi tulisan tangan/teks jawaban siswa pada lembar LJK secara persis dalam Bahasa Indonesia, lalu berikan nilai angka (suggestedScore) antara 0 hingga bobot maksimal soal tersebut secara objektif dan adil berdasarkan rubrik/kunci jawaban, disertai catatan evaluasi singkat (feedback) dalam Bahasa Indonesia.
 
 Kembalikan HANYA JSON sesuai schema.`;
 
+      const modelCandidates: Array<{
+        model: string;
+        thinkingLevel: ThinkingLevel;
+        timeoutMs: number;
+      }> = [
+        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 38000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 30000 },
+        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 30000 },
+      ];
+
       let response;
+      let usedModel = 'gemini-3.1-flash-lite';
       let lastGenError: unknown;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      const attemptLogs: string[] = [];
+
+      for (let attempt = 0; attempt < modelCandidates.length; attempt++) {
+        const candidate = modelCandidates[attempt];
+        const startedAt = Date.now();
         try {
-          response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType,
-                    data: cleanBase64,
-                  },
-                },
-                {
-                  text: promptText,
-                },
-              ],
-            },
-            config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  detectedSheetName: {
-                    type: Type.STRING,
-                    description: 'Nama siswa yang terbaca pada header lembar jawaban.',
-                  },
-                  detectedSheetNis: {
-                    type: Type.STRING,
-                    description: 'NIS atau nomor peserta yang terbaca pada lembar jawaban.',
-                  },
-                  pgAnswers: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        number: { type: Type.INTEGER },
-                        answer: {
-                          type: Type.STRING,
-                          description: 'Huruf A, B, C, D, E atau string kosong jika kosong.',
-                        },
-                        confidence: {
-                          type: Type.STRING,
-                          description: 'high, medium, atau low',
-                        },
-                      },
-                      required: ['number', 'answer'],
+          response = await Promise.race([
+            ai.models.generateContent({
+              model: candidate.model,
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: cleanBase64,
                     },
                   },
-                  essayAnswers: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        number: { type: Type.INTEGER },
-                        transcribedText: { type: Type.STRING },
-                        suggestedScore: { type: Type.NUMBER },
-                        feedback: { type: Type.STRING },
-                      },
-                      required: ['number', 'transcribedText', 'suggestedScore', 'feedback'],
-                    },
+                  {
+                    text: promptText,
                   },
-                },
-                required: ['pgAnswers', 'essayAnswers'],
+                ],
               },
-            },
-          });
+              config: {
+                thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    detectedSheetName: {
+                      type: Type.STRING,
+                      description: 'Nama siswa yang terbaca pada header lembar jawaban.',
+                    },
+                    detectedSheetNis: {
+                      type: Type.STRING,
+                      description: 'NIS atau nomor peserta yang terbaca pada lembar jawaban.',
+                    },
+                    pgAnswers: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          number: { type: Type.INTEGER },
+                          answer: {
+                            type: Type.STRING,
+                            description: 'Huruf A, B, C, D, E atau string kosong jika kosong.',
+                          },
+                          confidence: {
+                            type: Type.STRING,
+                            description: 'high, medium, atau low',
+                          },
+                        },
+                        required: ['number', 'answer'],
+                      },
+                    },
+                    essayAnswers: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          number: { type: Type.INTEGER },
+                          transcribedText: { type: Type.STRING },
+                          suggestedScore: { type: Type.NUMBER },
+                          feedback: { type: Type.STRING },
+                        },
+                        required: ['number', 'transcribedText', 'suggestedScore', 'feedback'],
+                      },
+                    },
+                  },
+                  required: ['pgAnswers', 'essayAnswers'],
+                },
+              },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(
+                () => reject(new Error(`OCR_TIMEOUT_${candidate.timeoutMs}`)),
+                candidate.timeoutMs,
+              ),
+            ),
+          ]);
+          usedModel = candidate.model;
           lastGenError = undefined;
+          console.log(`[OCR] model=${candidate.model} ok in ${Date.now() - startedAt}ms`);
           break;
         } catch (err: unknown) {
           lastGenError = err;
           const rawMsg = err instanceof Error ? err.message : String(err);
-          const isTransient = rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE') || rawMsg.includes('429');
-          if (!isTransient || attempt === 1) {
+          const elapsed = Date.now() - startedAt;
+          attemptLogs.push(`${candidate.model}(${elapsed}ms): ${rawMsg.slice(0, 160)}`);
+          console.warn(
+            `[OCR] attempt=${attempt + 1} model=${candidate.model} failed in ${elapsed}ms: ${rawMsg}`,
+          );
+          const isTransient =
+            rawMsg.includes('503') ||
+            rawMsg.includes('UNAVAILABLE') ||
+            rawMsg.includes('429') ||
+            rawMsg.includes('overloaded') ||
+            rawMsg.includes('OCR_TIMEOUT_');
+          const isLastAttempt = attempt === modelCandidates.length - 1;
+          if (!isTransient || isLastAttempt) {
             if (isTransient) {
               res.status(503).json({
-                error: 'Layanan OCR sedang sibuk sementara. Silakan klik "Scan & Koreksi OCR" sekali lagi dalam beberapa detik.',
+                error:
+                  'Layanan AI OCR sedang padat sementara. Silakan klik "Scan & Koreksi OCR" sekali lagi dalam beberapa detik.',
+                details: attemptLogs,
               });
               return;
             }
             throw err;
           }
-          await new Promise((r) => setTimeout(r, 1200));
+          await new Promise((r) => setTimeout(r, 400));
         }
       }
       if (lastGenError || !response) {
@@ -323,6 +365,7 @@ Kembalikan HANYA JSON sesuai schema.`;
 
       res.json({
         scannedAt: new Date().toISOString(),
+        modelUsed: usedModel,
         detectedSheetName: parsed.detectedSheetName || '',
         detectedSheetNis: parsed.detectedSheetNis || '',
         pgResults,

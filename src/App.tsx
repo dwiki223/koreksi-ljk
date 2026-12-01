@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Download } from 'lucide-react';
+import { Cloud, Download } from 'lucide-react';
 import { DEFAULT_EXAM_CONFIG, DEFAULT_STUDENTS } from './data/defaultExam';
 import type {
   AppView,
@@ -11,6 +11,7 @@ import type {
 } from './types';
 import {
   initGoogleAuth,
+  signInWithFirebaseGoogle,
   signInWithGoogleSheets,
   signOutGoogle,
 } from './services/firebaseAuth';
@@ -121,6 +122,7 @@ export default function App() {
   const [linkedExcel, setLinkedExcel] = useState<LinkedExcelHandle | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [firestoreReady, setFirestoreReady] = useState(false);
+  const [firestoreReachable, setFirestoreReachable] = useState<boolean | null>(null);
 
   const examSaveTimerRef = useRef<number | null>(null);
   const latestExamRef = useRef(examConfig);
@@ -132,7 +134,14 @@ export default function App() {
   latestSheetRef.current = sheetConnection;
 
   useEffect(() => {
-    testFirestoreConnection();
+    testFirestoreConnection().then((res) => {
+      setFirestoreReachable(res.connected);
+      if (!res.connected && res.offlineError) {
+        setGlobalError(
+          'Tidak dapat menjangkau server Cloud Firestore. Periksa koneksi internet atau konfigurasi Firebase.',
+        );
+      }
+    });
     const unsub = initGoogleAuth((user, token) => {
       setGoogleUser(user);
       setAccessToken(token);
@@ -295,6 +304,24 @@ export default function App() {
   const selectedStudent =
     students.find((s) => s.id === selectedStudentId) ?? null;
 
+  const handleFirebaseSignIn = async () => {
+    setGlobalError(null);
+    setIsLoggingIn(true);
+    try {
+      const { user, accessToken: token } = await signInWithFirebaseGoogle();
+      setGoogleUser(user);
+      if (token) {
+        setAccessToken(token);
+      }
+    } catch (err: unknown) {
+      setGlobalError(
+        err instanceof Error ? err.message : 'Gagal menghubungkan akun Firebase.',
+      );
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setGlobalError(null);
     setIsLoggingIn(true);
@@ -302,6 +329,11 @@ export default function App() {
       const { user, accessToken: token } = await signInWithGoogleSheets();
       setGoogleUser(user);
       setAccessToken(token);
+      if (!token) {
+        setGlobalError(
+          'Firebase berhasil terhubung, namun izin akses Google Sheets belum diberikan pada jendela login tadi.',
+        );
+      }
     } catch (err: unknown) {
       setGlobalError(
         err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.',
@@ -315,6 +347,7 @@ export default function App() {
     await signOutGoogle();
     setGoogleUser(null);
     setAccessToken(null);
+    setFirestoreReady(false);
   };
 
   const handleUpdateExamConfig = (next: ExamConfig) => {
@@ -603,6 +636,64 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6">
+        {/* Compact Firebase Cloud Sync Bar */}
+        <div
+          aria-label="Status Koneksi Firebase"
+          className={`mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+            googleUser && firestoreReady
+              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+              : 'border-slate-200 bg-white text-slate-700'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Cloud
+              className={`h-4 w-4 shrink-0 ${
+                googleUser && firestoreReady
+                  ? 'text-emerald-700'
+                  : firestoreReachable === false
+                    ? 'text-red-600'
+                    : 'text-teal-700'
+              }`}
+            />
+            {googleUser ? (
+              <span className="truncate">
+                {firestoreReady
+                  ? `Firebase Terhubung (${googleUser.email || googleUser.displayName}) — data ujian & nilai tersinkron real-time ke Cloud Firestore.`
+                  : !googleUser.emailVerified
+                    ? 'Akun Google Anda belum terverifikasi email sehingga sinkronisasi Cloud Firestore belum aktif.'
+                    : 'Menghubungkan ruang kerja ke Cloud Firestore...'}
+              </span>
+            ) : (
+              <span>
+                {firestoreReachable === false
+                  ? 'Koneksi ke server Cloud Firestore sedang terputus.'
+                  : 'Server Cloud Firestore siap — hubungkan akun Google agar daftar siswa, kunci, dan hasil scan tersimpan otomatis di cloud.'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {googleUser ? (
+              <button
+                type="button"
+                onClick={handleGoogleSignOut}
+                className="rounded-md border border-emerald-200 bg-white px-3 py-1 font-medium text-emerald-900 hover:bg-emerald-50 whitespace-nowrap"
+              >
+                Keluar Firebase
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isLoggingIn}
+                onClick={handleFirebaseSignIn}
+                className="rounded-lg bg-teal-700 px-3.5 py-1.5 font-semibold text-white hover:bg-teal-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {isLoggingIn ? 'Menghubungkan...' : 'Hubungkan Firebase'}
+              </button>
+            )}
+          </div>
+        </div>
+
         {globalError && (
           <div
             role="alert"
@@ -673,9 +764,12 @@ export default function App() {
             examConfig={examConfig}
             googleUser={googleUser}
             accessToken={accessToken}
+            firestoreReady={firestoreReady}
+            firestoreReachable={firestoreReachable}
             isLoggingIn={isLoggingIn}
             sheetConnection={sheetConnection}
             linkedExcel={linkedExcel}
+            onFirebaseSignIn={handleFirebaseSignIn}
             onGoogleSignIn={handleGoogleSignIn}
             onGoogleSignOut={handleGoogleSignOut}
             onCreateSpreadsheet={handleCreateSpreadsheet}

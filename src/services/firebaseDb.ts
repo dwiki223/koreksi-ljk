@@ -81,13 +81,21 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testFirestoreConnection(): Promise<void> {
+export async function testFirestoreConnection(): Promise<{
+  connected: boolean;
+  offlineError?: string;
+}> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    return { connected: true };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('the client is offline') || msg.includes('unavailable')) {
+      console.error('Please check your Firebase configuration.', msg);
+      return { connected: false, offlineError: msg };
     }
+    // Permission denied / not-found means Firestore server responded cleanly
+    return { connected: true };
   }
 }
 

@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseStudentsCsv, mergeImportedStudents } from './csvParser';
+import {
+  computeMaxScore,
+  scorePGQuestions,
+  clampEssayScore,
+  parseBulkPGKeys,
+  buildSpreadsheetHeaders,
+  buildSpreadsheetRow,
+} from './scoring';
+import type { ExamConfig, StudentRecord } from '../types';
+
+const sampleConfig: ExamConfig = {
+  id: 'exam-1',
+  title: 'UTS IPA Terpadu',
+  subject: 'IPA',
+  passingGrade: 75,
+  pgOptionsCount: 4,
+  pgQuestions: [
+    { number: 1, answer: 'A', weight: 5 },
+    { number: 2, answer: 'C', weight: 5 },
+    { number: 3, answer: 'B', weight: 10 },
+    { number: 4, answer: 'D', weight: 10 },
+  ],
+  essayQuestions: [
+    {
+      number: 1,
+      prompt: 'Jelaskan proses fotosintesis pada tumbuhan.',
+      rubric: 'Klorofil menyerap cahaya matahari mengubah CO2 dan H2O menjadi glukosa dan O2.',
+      weight: 35,
+    },
+    {
+      number: 2,
+      prompt: 'Sebutkan 3 perubahan wujud zat beserta contohnya.',
+      rubric: 'Mencair (es jadi air), menguap (air mendidih), menyublim (kapur barus).',
+      weight: 35,
+    },
+  ],
+};
+
+test('parseStudentsCsv parses comma and semicolon CSV with BOM and headers', () => {
+  const csv = '\uFEFFNIS;Nama Siswa;Kelas\n1001;Alya Putri;IX-A\n1002;"Bagas, Pratama";IX-B\n';
+  const result = parseStudentsCsv(csv);
+  assert.equal(result.delimiter, ';');
+  assert.equal(result.students.length, 2);
+  assert.deepEqual(result.students[0], { nis: '1001', name: 'Alya Putri', className: 'IX-A' });
+  assert.deepEqual(result.students[1], { nis: '1002', name: 'Bagas, Pratama', className: 'IX-B' });
+});
+
+test('mergeImportedStudents preserves existing graded results on append', () => {
+  const existing: StudentRecord[] = [
+    {
+      id: 's1',
+      nis: '1001',
+      name: 'Alya Lama',
+      className: 'IX-A',
+      status: 'graded',
+    },
+  ];
+  const merged = mergeImportedStudents(
+    existing,
+    [
+      { nis: '1001', name: 'Alya Putri', className: 'IX-A' },
+      { nis: '1002', name: 'Bagas', className: 'IX-B' },
+    ],
+    'append',
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].name, 'Alya Putri');
+  assert.equal(merged[0].status, 'graded');
+  assert.equal(merged[1].nis, '1002');
+});
+
+test('computeMaxScore sums PG and Essay weights accurately', () => {
+  const totals = computeMaxScore(sampleConfig);
+  assert.equal(totals.pgMax, 30);
+  assert.equal(totals.essayMax, 70);
+  assert.equal(totals.totalMax, 100);
+});
+
+test('scorePGQuestions grades detected answers with per-question weights', () => {
+  const { results, totalPGScore } = scorePGQuestions(
+    [
+      { number: 1, answer: 'a' },
+      { number: 2, answer: 'B' },
+      { number: 3, answer: 'B' },
+      { number: 4, answer: '' },
+    ],
+    sampleConfig.pgQuestions,
+  );
+  assert.equal(results[0].isCorrect, true);
+  assert.equal(results[0].score, 5);
+  assert.equal(results[1].isCorrect, false);
+  assert.equal(results[1].score, 0);
+  assert.equal(results[2].isCorrect, true);
+  assert.equal(results[2].score, 10);
+  assert.equal(results[3].detectedAnswer, '');
+  assert.equal(totalPGScore, 15);
+});
+
+test('clampEssayScore bounds values between 0 and maxWeight', () => {
+  assert.equal(clampEssayScore(42, 35), 35);
+  assert.equal(clampEssayScore(-5, 35), 0);
+  assert.equal(clampEssayScore(27.5, 35), 27.5);
+});
+
+test('parseBulkPGKeys extracts A-E answers from numbered or plain text', () => {
+  const keys = parseBulkPGKeys('1.A 2.C 3.B 4.D 5.E', 2);
+  assert.equal(keys.length, 5);
+  assert.deepEqual(keys.map((k) => k.answer), ['A', 'C', 'B', 'D', 'E']);
+  assert.equal(keys[0].weight, 2);
+});
+
+test('buildSpreadsheetHeaders and buildSpreadsheetRow match column count', () => {
+  const headers = buildSpreadsheetHeaders(sampleConfig);
+  const student: StudentRecord = {
+    id: 's1',
+    nis: '1001',
+    name: 'Alya Putri',
+    className: 'IX-A',
+    status: 'pending',
+  };
+  const row = buildSpreadsheetRow(student, 0, sampleConfig);
+  assert.equal(row.length, headers.length);
+  assert.equal(row[1], '1001');
+  assert.equal(row[4], 'Belum Scan');
+});

@@ -23,7 +23,12 @@ import {
   formatApiRecoveryError,
   isAuthBridgeBody,
   isAuthBridgeUrl,
+  isPageNotFoundBody,
+  isReloadRequiredError,
   parseNonJsonMarker,
+  postApiJsonWithRecovery,
+  resolveApiCandidateUrls,
+  SESSION_REFRESH_MESSAGE,
 } from './apiRecovery';
 import type { ExamConfig, StudentRecord } from '../types';
 
@@ -201,7 +206,7 @@ test('matchSubjectBubble maps exam subject names to LJK subject list', () => {
   assert.equal(matchSubjectBubble('Pendidikan Agama Islam'), 'Pendidikan Agama Islam');
 });
 
-test('apiRecovery parses non-JSON HTTP markers, detects auth bridge, and formats diagnostics', () => {
+test('apiRecovery parses non-JSON HTTP markers, detects auth bridge, and never leaks raw 404 text', () => {
   assert.deepEqual(parseNonJsonMarker('NON_JSON_HTTP_404::The page could not be found'), {
     status: 404,
     snippet: 'The page could not be found',
@@ -211,6 +216,7 @@ test('apiRecovery parses non-JSON HTTP markers, detects auth bridge, and formats
   assert.equal(isAuthBridgeUrl('https://aistudio.google.com/applet-auth-bridge?token=1'), true);
   assert.equal(isAuthBridgeUrl('/__cookie_check.html'), true);
   assert.equal(isAuthBridgeBody('<html><script>location="/__cookie_check"</script></html>'), true);
+  assert.equal(isPageNotFoundBody('The page could not be found'), true);
 
   const msg404Down = formatApiRecoveryError({
     backendReachable: false,
@@ -218,7 +224,12 @@ test('apiRecovery parses non-JSON HTTP markers, detects auth bridge, and formats
     snippet: 'The page could not be found',
   });
   assert.ok(msg404Down.includes('HTTP 404'));
-  assert.ok(msg404Down.includes('The page could not be found'));
+  assert.equal(msg404Down.includes('The page could not be found'), false);
+  assert.equal(isReloadRequiredError(msg404Down), true);
+
+  const translatedRaw404 = extractReadableErrorMessage('The page could not be found', 'Fallback');
+  assert.ok(translatedRaw404.includes('HTTP 404'));
+  assert.equal(translatedRaw404.includes('The page could not be found'), false);
 
   const msgTransient = formatApiRecoveryError({
     backendReachable: true,
@@ -227,6 +238,75 @@ test('apiRecovery parses non-JSON HTTP markers, detects auth bridge, and formats
   });
   assert.ok(msgTransient.includes('HTTP 504'));
   assert.ok(msgTransient.includes('Gateway timeout'));
+});
+
+test('resolveApiCandidateUrls supports both root origin and subpath proxy deployments', () => {
+  assert.deepEqual(
+    resolveApiCandidateUrls('/api/ocr/grade', 'https://example.run.app/', 'https://example.run.app'),
+    ['https://example.run.app/api/ocr/grade'],
+  );
+  assert.deepEqual(
+    resolveApiCandidateUrls(
+      '/api/ocr/grade',
+      'https://proxy.example.com/apps/ljk/index.html',
+      'https://proxy.example.com',
+    ),
+    [
+      'https://proxy.example.com/api/ocr/grade',
+      'https://proxy.example.com/apps/ljk/api/ocr/grade',
+    ],
+  );
+});
+
+test('postApiJsonWithRecovery recovers from transient 404 when health check passes and handles persistent 404/auth redirects cleanly', async () => {
+  let callCount = 0;
+  const recoveringFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    callCount++;
+    if (url.endsWith('/api/health')) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (callCount === 1) {
+      return new Response('The page could not be found', { status: 404 });
+    }
+    return new Response(JSON.stringify({ ok: true, score: 100 }), { status: 200 });
+  };
+
+  const recovered = await postApiJsonWithRecovery<{ ok: boolean; score: number }>(
+    '/api/ocr/grade',
+    { test: true },
+    async () => ({ test: 'compact' }),
+    recoveringFetch,
+  );
+  assert.equal(recovered.response.status, 200);
+  assert.equal(recovered.payload.score, 100);
+
+  const persistent404Fetch: typeof fetch = async () =>
+    new Response('The page could not be found', { status: 404 });
+  await assert.rejects(
+    () => postApiJsonWithRecovery('/api/ocr/grade', { test: true }, undefined, persistent404Fetch),
+    (err: Error) => {
+      assert.ok(err.message.includes('HTTP 404'));
+      assert.equal(err.message.includes('The page could not be found'), false);
+      return true;
+    },
+  );
+
+  const opaqueRedirectFetch: typeof fetch = async () =>
+    ({
+      type: 'opaqueredirect',
+      status: 0,
+      redirected: false,
+      url: '',
+      text: async () => '',
+    }) as unknown as Response;
+  await assert.rejects(
+    () => postApiJsonWithRecovery('/api/ocr/grade', { test: true }, undefined, opaqueRedirectFetch),
+    (err: Error) => {
+      assert.equal(err.message, SESSION_REFRESH_MESSAGE);
+      return true;
+    },
+  );
 });
 
 test('extractReadableErrorMessage unwraps nested objects and never returns [object Object]', () => {

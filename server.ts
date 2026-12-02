@@ -305,10 +305,9 @@ Kembalikan HANYA JSON sesuai schema:
     thinkingLevel: ThinkingLevel;
     timeoutMs: number;
   }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 20000 },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.XHIGH, timeoutMs: 22000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 18000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 15000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 18000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 16000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14000 },
   ];
 
   const availableGradingModels = gradingModels.filter((c) => !isModelInCooldown(c.model));
@@ -381,11 +380,15 @@ Kembalikan HANYA JSON sesuai schema:
         console.log(`[ESSAY-AI] quota exceeded on ${cand.model}; trying fallback model`);
         continue;
       }
+      const isTimeout = msg.includes('ESSAY_TIMEOUT_');
+      if (isTimeout) {
+        skippedExhaustedModels.add(cand.model);
+      }
       const isTransient =
         msg.includes('503') ||
         msg.includes('UNAVAILABLE') ||
         msg.includes('overloaded') ||
-        msg.includes('ESSAY_TIMEOUT_');
+        isTimeout;
       if (!isTransient) {
         console.warn(`[ESSAY-AI] model=${cand.model} failed: ${formatServerErrorMessage(err, 'Unknown error')}`);
         if (i === activeGradingModels.length - 1) break;
@@ -645,10 +648,9 @@ Kembalikan HANYA JSON sesuai schema.`;
         thinkingLevel: ThinkingLevel;
         timeoutMs: number;
       }> = [
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM, timeoutMs: 22000 },
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 24000 },
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 20000 },
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 16000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM, timeoutMs: 18000 },
+        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 18000 },
+        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 15000 },
       ];
 
       const requestParts: Array<
@@ -780,11 +782,16 @@ Kembalikan HANYA JSON sesuai schema.`;
             continue;
           }
 
+          const isTimeout = rawMsg.includes('OCR_TIMEOUT_');
+          if (isTimeout) {
+            skippedExhaustedOcrModels.add(candidate.model);
+          }
+
           const isTransient =
             rawMsg.includes('503') ||
             rawMsg.includes('UNAVAILABLE') ||
             rawMsg.includes('overloaded') ||
-            rawMsg.includes('OCR_TIMEOUT_');
+            isTimeout;
 
           const hasRemainingAttempt =
             attempt < activeOcrModels.length - 1 &&

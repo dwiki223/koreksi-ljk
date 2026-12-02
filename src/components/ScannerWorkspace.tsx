@@ -43,135 +43,11 @@ import {
 } from '../utils/ljkImageFilter';
 import {
   extractReadableErrorMessage,
-  formatApiRecoveryError,
-  isAuthBridgeBody,
-  isAuthBridgeUrl,
-  parseNonJsonMarker,
+  isReloadRequiredError,
+  postApiJsonWithRecovery,
 } from '../utils/apiRecovery';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LjkFormatModal } from './LjkFormatModal';
-
-const SESSION_REFRESH_MESSAGE =
-  'Sesi pratinjau aplikasi perlu disegarkan. Muat ulang (Refresh) halaman browser ini lalu klik Scan LJK kembali.';
-
-async function parseApiJson<T = Record<string, unknown>>(response: Response): Promise<T> {
-  const rawText = await response.text();
-  if (response.redirected && isAuthBridgeUrl(response.url)) {
-    throw new Error(SESSION_REFRESH_MESSAGE);
-  }
-  try {
-    return JSON.parse(rawText) as T;
-  } catch {
-    if (isAuthBridgeBody(rawText)) {
-      throw new Error(SESSION_REFRESH_MESSAGE);
-    }
-    if (response.status === 413) {
-      throw new Error(
-        'Ukuran foto/berkas LJK terlalu besar untuk dikirim ke server. Terapkan filter LJK atau perkecil ukuran file.',
-      );
-    }
-    const snippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 100);
-    console.error('[LJKScan API] Non-JSON response:', {
-      url: response.url,
-      status: response.status,
-      snippet,
-    });
-    throw new Error(`NON_JSON_HTTP_${response.status || 0}::${snippet}`);
-  }
-}
-
-async function postApiJsonWithRecovery<T = Record<string, unknown>>(
-  url: string,
-  body: Record<string, unknown>,
-  buildCompactFallbackBody?: () => Promise<Record<string, unknown>>,
-): Promise<{ response: Response; payload: T }> {
-  const resolvedUrl =
-    typeof window !== 'undefined' ? new URL(url, window.location.origin).toString() : url;
-
-  const sendOnce = async (payloadBody: Record<string, unknown>) => {
-    const response = await fetch(resolvedUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      credentials: 'same-origin',
-      cache: 'no-store',
-      body: JSON.stringify(payloadBody),
-    });
-    const payload = await parseApiJson<T>(response);
-    return { response, payload };
-  };
-
-  try {
-    return await sendOnce(body);
-  } catch (firstErr: unknown) {
-    const errMsg = extractReadableErrorMessage(firstErr, '');
-    const firstMarker = parseNonJsonMarker(errMsg);
-    if (!firstMarker) {
-      throw new Error(extractReadableErrorMessage(firstErr, 'Koneksi ke server gagal.'));
-    }
-
-    let latestStatus = firstMarker.status;
-    let latestSnippet = firstMarker.snippet;
-
-    // Probe /api/health to verify whether backend Express server is active at this origin
-    let backendReachable = false;
-    let healthAuthRedirect = false;
-    try {
-      const healthUrl =
-        typeof window !== 'undefined'
-          ? new URL('/api/health', window.location.origin).toString()
-          : '/api/health';
-      const healthRes = await fetch(healthUrl, {
-        cache: 'no-store',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-      });
-      const healthText = await healthRes.text();
-      if (
-        (healthRes.redirected && isAuthBridgeUrl(healthRes.url)) ||
-        isAuthBridgeBody(healthText)
-      ) {
-        healthAuthRedirect = true;
-      } else if (healthRes.ok) {
-        const healthData = JSON.parse(healthText) as { ok?: boolean };
-        backendReachable = Boolean(healthData?.ok);
-      }
-    } catch {
-      backendReachable = false;
-    }
-
-    if (healthAuthRedirect) {
-      throw new Error(SESSION_REFRESH_MESSAGE);
-    }
-
-    if (backendReachable) {
-      // Backend is alive — retry after brief pause with compact full-sheet payload while keeping PG crop
-      await new Promise((r) => setTimeout(r, 650));
-      try {
-        const retryBody = buildCompactFallbackBody ? await buildCompactFallbackBody() : body;
-        return await sendOnce(retryBody);
-      } catch (retryErr: unknown) {
-        const retryMsg = extractReadableErrorMessage(retryErr, '');
-        const retryMarker = parseNonJsonMarker(retryMsg);
-        if (!retryMarker) {
-          throw new Error(extractReadableErrorMessage(retryErr, 'Koneksi ke server gagal.'));
-        }
-        latestStatus = retryMarker.status || latestStatus;
-        latestSnippet = retryMarker.snippet || latestSnippet;
-      }
-    }
-
-    throw new Error(
-      formatApiRecoveryError({
-        backendReachable,
-        status: latestStatus,
-        snippet: latestSnippet,
-      }),
-    );
-  }
-}
 
 interface ScannerWorkspaceProps {
   student: StudentRecord | null;
@@ -906,9 +782,22 @@ export function ScannerWorkspace({
             </p>
           )}
           {scanError && (
-            <p role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700">
-              {scanError}
-            </p>
+            <div
+              role="alert"
+              className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+            >
+              <span>{scanError}</span>
+              {isReloadRequiredError(scanError) && (
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Muat Ulang Halaman
+                </button>
+              )}
+            </div>
           )}
           {syncNotice && (
             <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800">

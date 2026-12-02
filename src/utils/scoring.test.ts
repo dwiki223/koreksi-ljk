@@ -19,17 +19,22 @@ import {
   computeVisibleCoverCropRect,
 } from './ljkImageFilter';
 import {
+  estimateJsonPayloadBytes,
   extractReadableErrorMessage,
   formatApiRecoveryError,
   isAuthBridgeBody,
   isAuthBridgeUrl,
   isPageNotFoundBody,
   isReloadRequiredError,
+  MAX_SERVERLESS_PAYLOAD_BYTES,
   parseNonJsonMarker,
   postApiJsonWithRecovery,
   resolveApiCandidateUrls,
   SESSION_REFRESH_MESSAGE,
 } from './apiRecovery';
+import healthHandler from '../../api/health';
+import ocrGradeHandler from '../../api/ocr/grade';
+import essayGradeHandler from '../../api/essay/grade';
 import type { ExamConfig, StudentRecord } from '../types';
 
 const sampleConfig: ExamConfig = {
@@ -342,6 +347,48 @@ test('computeVisibleCoverCropRect scales full-camera LJK framing box cleanly', (
   assert.ok(crop.sw >= 1600 && crop.sw <= 1920);
   assert.ok(crop.sh >= 1000 && crop.sh <= 1080);
   assert.ok(crop.sx >= 0 && crop.sy >= 0);
+});
+
+test('estimateJsonPayloadBytes and Vercel serverless API handlers respond with clean JSON', async () => {
+  assert.ok(estimateJsonPayloadBytes({ hello: 'world' }) < MAX_SERVERLESS_PAYLOAD_BYTES);
+
+  const createMockRes = () => {
+    const headers: Record<string, string> = {};
+    let body = '';
+    return {
+      statusCode: 200,
+      setHeader(k: string, v: string) {
+        headers[k.toLowerCase()] = v;
+      },
+      end(chunk?: string) {
+        if (chunk) body += chunk;
+      },
+      get parsed() {
+        return body ? (JSON.parse(body) as Record<string, unknown>) : null;
+      },
+      headers,
+    };
+  };
+
+  const healthRes = createMockRes();
+  await healthHandler({ method: 'GET' } as never, healthRes as never);
+  assert.equal(healthRes.statusCode, 200);
+  assert.equal(healthRes.parsed?.ok, true);
+
+  const methodErrRes = createMockRes();
+  await ocrGradeHandler({ method: 'GET' } as never, methodErrRes as never);
+  assert.equal(methodErrRes.statusCode, 405);
+  assert.ok(String(methodErrRes.parsed?.error || '').includes('POST'));
+
+  const badBodyOcrRes = createMockRes();
+  await ocrGradeHandler({ method: 'POST', body: {} } as never, badBodyOcrRes as never);
+  assert.equal(badBodyOcrRes.statusCode, 400);
+  assert.ok(String(badBodyOcrRes.parsed?.error || '').length > 0);
+
+  const badBodyEssayRes = createMockRes();
+  await essayGradeHandler({ method: 'POST', body: {} } as never, badBodyEssayRes as never);
+  assert.equal(badBodyEssayRes.statusCode, 400);
+  assert.ok(String(badBodyEssayRes.parsed?.error || '').length > 0);
 });
 
 

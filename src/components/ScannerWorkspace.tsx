@@ -42,8 +42,10 @@ import {
   type LjkImageFilterId,
 } from '../utils/ljkImageFilter';
 import {
+  estimateJsonPayloadBytes,
   extractReadableErrorMessage,
   isReloadRequiredError,
+  MAX_SERVERLESS_PAYLOAD_BYTES,
   postApiJsonWithRecovery,
 } from '../utils/apiRecovery';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -324,10 +326,14 @@ export function ScannerWorkspace({
           ? null
           : await extractLjkPgCropDataUrl(stagedImageUrl);
 
-      const baseBody = {
-        imageBase64: stagedImageUrl,
-        pgCropBase64: pgCropBase64 || undefined,
-        mimeType: stagedMimeType,
+      let uploadImageUrl = stagedImageUrl;
+      let uploadMimeType = stagedMimeType;
+      let uploadPgCrop = pgCropBase64;
+
+      let baseBody = {
+        imageBase64: uploadImageUrl,
+        pgCropBase64: uploadPgCrop || undefined,
+        mimeType: uploadMimeType,
         pgOptionsCount: examConfig.pgOptionsCount,
         studentName: student.name,
         studentNis: student.nis,
@@ -335,6 +341,52 @@ export function ScannerWorkspace({
         pgQuestions: examConfig.pgQuestions,
         essayQuestions: examConfig.essayQuestions,
       };
+
+      if (estimateJsonPayloadBytes(baseBody) > MAX_SERVERLESS_PAYLOAD_BYTES) {
+        if (stagedMimeType === 'application/pdf') {
+          throw new Error(
+            'Ukuran berkas PDF LJK terlalu besar untuk dikirim ke server (>3,2 MB). Kompres PDF atau unggah sebagai foto JPG/PNG.',
+          );
+        }
+        uploadImageUrl = await processLjkImageDataUrl(stagedImageUrl, {
+          filterId: 'original',
+          cropToLjkFrame: false,
+          rotationDeg: 0,
+          maxEdge: 1500,
+          jpegQuality: 0.78,
+        });
+        uploadMimeType = 'image/jpeg';
+        if (uploadPgCrop) {
+          uploadPgCrop = await processLjkImageDataUrl(uploadPgCrop, {
+            filterId: 'original',
+            cropToLjkFrame: false,
+            rotationDeg: 0,
+            maxEdge: 1200,
+            jpegQuality: 0.78,
+          });
+        }
+        baseBody = {
+          ...baseBody,
+          imageBase64: uploadImageUrl,
+          pgCropBase64: uploadPgCrop || undefined,
+          mimeType: uploadMimeType,
+        };
+
+        if (estimateJsonPayloadBytes(baseBody) > MAX_SERVERLESS_PAYLOAD_BYTES) {
+          uploadImageUrl = await processLjkImageDataUrl(stagedImageUrl, {
+            filterId: 'original',
+            cropToLjkFrame: false,
+            rotationDeg: 0,
+            maxEdge: 1280,
+            jpegQuality: 0.72,
+          });
+          baseBody = {
+            ...baseBody,
+            imageBase64: uploadImageUrl,
+            pgCropBase64: uploadPgCrop || undefined,
+          };
+        }
+      }
 
       const { response, payload } = await postApiJsonWithRecovery<{
         error?: string;
@@ -359,13 +411,13 @@ export function ScannerWorkspace({
                   filterId: 'original',
                   cropToLjkFrame: false,
                   rotationDeg: 0,
-                  maxEdge: 1500,
-                  jpegQuality: 0.85,
+                  maxEdge: 1400,
+                  jpegQuality: 0.76,
                 });
           return {
             ...baseBody,
             imageBase64: compactImg,
-            pgCropBase64: pgCropBase64 || undefined,
+            pgCropBase64: uploadPgCrop || undefined,
             mimeType: stagedMimeType === 'application/pdf' ? 'application/pdf' : 'image/jpeg',
           };
         },

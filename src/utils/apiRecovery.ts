@@ -173,6 +173,19 @@ export function extractReadableErrorMessage(
   return isPlaceholderObjectString(primitive) ? fallback : primitive;
 }
 
+export const MAX_SERVERLESS_PAYLOAD_BYTES = 3_400_000;
+
+export function estimateJsonPayloadBytes(payload: unknown): number {
+  try {
+    const serialized = JSON.stringify(payload);
+    return typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(serialized).length
+      : serialized.length;
+  } catch {
+    return 0;
+  }
+}
+
 export function formatApiRecoveryError(params: {
   backendReachable: boolean;
   status: number;
@@ -184,7 +197,7 @@ export function formatApiRecoveryError(params: {
   const quotedSnippet = cleanSnippet ? `: "${cleanSnippet}"` : '';
 
   if (!backendReachable && (status === 404 || status === 0)) {
-    return 'Server pemindai OCR tidak merespons pada sesi pratinjau ini (HTTP 404). Klik tombol "Muat Ulang Halaman" atau muat ulang pratinjau AI Studio, dan pastikan Anda membuka halaman Pratinjau aktif (bukan tautan Shared yang belum dipublikasikan).';
+    return 'Endpoint server OCR (/api/ocr/grade) belum aktif pada alamat web ini (HTTP 404). Jika Anda menjalankan web yang dideploy (seperti Vercel), pastikan folder /api ikut terdeploy bersama GEMINI_API_KEY lalu Redeploy; atau klik "Muat Ulang Halaman" jika membuka pratinjau AI Studio.';
   }
 
   return `Koneksi ke server AI sempat terputus atau waktu pemrosesan habis (HTTP ${status || 504}${quotedSnippet}). Muat ulang (Refresh) halaman lalu klik tombol scan sekali lagi.`;

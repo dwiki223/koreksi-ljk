@@ -1,4 +1,5 @@
 import {
+  isServerGeminiConfigured,
   sendServerlessJson,
   type ServerlessRequest,
   type ServerlessResponse,
@@ -17,5 +18,6 @@ export default async function handler(
   sendServerlessJson(res, 200, {
     ok: true,
     runtime: process.env.VERCEL ? 'vercel' : 'node',
+    aiConfigured: isServerGeminiConfigured(),
   });
 }

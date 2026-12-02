@@ -35,6 +35,10 @@ import {
 import healthHandler from '../../api/health';
 import ocrGradeHandler from '../../api/ocr/grade';
 import essayGradeHandler from '../../api/essay/grade';
+import {
+  isServerGeminiConfigured,
+  resolveServerGeminiApiKey,
+} from '../../server/ocrEngine';
 import type { ExamConfig, StudentRecord } from '../types';
 
 const sampleConfig: ExamConfig = {
@@ -238,11 +242,11 @@ test('apiRecovery parses non-JSON HTTP markers, detects auth bridge, and never l
 
   const msgTransient = formatApiRecoveryError({
     backendReachable: true,
-    status: 504,
-    snippet: 'Gateway timeout',
+    status: 500,
+    snippet: 'Upstream reset',
   });
-  assert.ok(msgTransient.includes('HTTP 504'));
-  assert.ok(msgTransient.includes('Gateway timeout'));
+  assert.ok(msgTransient.includes('HTTP 500'));
+  assert.ok(msgTransient.includes('Upstream reset'));
 });
 
 test('resolveApiCandidateUrls supports both root origin and subpath proxy deployments', () => {
@@ -339,7 +343,15 @@ test('extractReadableErrorMessage unwraps nested objects and never returns [obje
     'Fallback',
   );
   assert.ok(quotaMsg.includes('Kuota gratis harian Gemini AI'));
-  assert.ok(quotaMsg.includes('Settings > Secrets'));
+  assert.ok(quotaMsg.includes('Google AI Studio'));
+
+  const vercel504Msg = formatApiRecoveryError({
+    backendReachable: true,
+    status: 504,
+    snippet: 'An error occurred with your deployment FUNCTION_INVOCATION_TIMEOUT',
+  });
+  assert.ok(vercel504Msg.includes('Waktu pemrosesan OCR AI di server habis'));
+  assert.equal(vercel504Msg.includes('FUNCTION_INVOCATION_TIMEOUT'), false);
 });
 
 test('computeVisibleCoverCropRect scales full-camera LJK framing box cleanly', () => {
@@ -374,6 +386,7 @@ test('estimateJsonPayloadBytes and Vercel serverless API handlers respond with c
   await healthHandler({ method: 'GET' } as never, healthRes as never);
   assert.equal(healthRes.statusCode, 200);
   assert.equal(healthRes.parsed?.ok, true);
+  assert.equal(typeof healthRes.parsed?.aiConfigured, 'boolean');
 
   const methodErrRes = createMockRes();
   await ocrGradeHandler({ method: 'GET' } as never, methodErrRes as never);
@@ -389,6 +402,40 @@ test('estimateJsonPayloadBytes and Vercel serverless API handlers respond with c
   await essayGradeHandler({ method: 'POST', body: {} } as never, badBodyEssayRes as never);
   assert.equal(badBodyEssayRes.statusCode, 400);
   assert.ok(String(badBodyEssayRes.parsed?.error || '').length > 0);
+});
+
+test('resolveServerGeminiApiKey supports fallback env var names, strips quotes, and ignores placeholder', () => {
+  const keys = [
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'GOOGLE_GENERATIVE_AI_API_KEY',
+    'VITE_GEMINI_API_KEY',
+    'NEXT_PUBLIC_GEMINI_API_KEY',
+    'API_KEY',
+  ] as const;
+  const backup: Record<string, string | undefined> = {};
+  for (const k of keys) {
+    backup[k] = process.env[k];
+    delete process.env[k];
+  }
+
+  try {
+    process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY';
+    assert.equal(resolveServerGeminiApiKey(), null);
+    assert.equal(isServerGeminiConfigured(), false);
+
+    process.env.VITE_GEMINI_API_KEY = '  "test-fallback-key"  ';
+    assert.equal(resolveServerGeminiApiKey(), 'test-fallback-key');
+    assert.equal(isServerGeminiConfigured(), true);
+
+    process.env.GEMINI_API_KEY = " 'primary-key' ";
+    assert.equal(resolveServerGeminiApiKey(), 'primary-key');
+  } finally {
+    for (const k of keys) {
+      if (backup[k] === undefined) delete process.env[k];
+      else process.env[k] = backup[k];
+    }
+  }
 });
 
 

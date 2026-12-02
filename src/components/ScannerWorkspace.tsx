@@ -380,11 +380,27 @@ export function ScannerWorkspace({
             maxEdge: 1280,
             jpegQuality: 0.72,
           });
+          if (uploadPgCrop) {
+            uploadPgCrop = await processLjkImageDataUrl(uploadPgCrop, {
+              filterId: 'original',
+              cropToLjkFrame: false,
+              rotationDeg: 0,
+              maxEdge: 1000,
+              jpegQuality: 0.7,
+            });
+          }
           baseBody = {
             ...baseBody,
             imageBase64: uploadImageUrl,
             pgCropBase64: uploadPgCrop || undefined,
           };
+
+          if (estimateJsonPayloadBytes(baseBody) > MAX_SERVERLESS_PAYLOAD_BYTES) {
+            baseBody = {
+              ...baseBody,
+              pgCropBase64: undefined,
+            };
+          }
         }
       }
 
@@ -411,15 +427,19 @@ export function ScannerWorkspace({
                   filterId: 'original',
                   cropToLjkFrame: false,
                   rotationDeg: 0,
-                  maxEdge: 1400,
-                  jpegQuality: 0.76,
+                  maxEdge: 1280,
+                  jpegQuality: 0.72,
                 });
-          return {
+          const compactBody = {
             ...baseBody,
             imageBase64: compactImg,
             pgCropBase64: uploadPgCrop || undefined,
             mimeType: stagedMimeType === 'application/pdf' ? 'application/pdf' : 'image/jpeg',
           };
+          if (estimateJsonPayloadBytes(compactBody) > MAX_SERVERLESS_PAYLOAD_BYTES) {
+            return { ...compactBody, pgCropBase64: undefined };
+          }
+          return compactBody;
         },
       );
 

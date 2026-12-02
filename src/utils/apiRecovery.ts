@@ -121,11 +121,18 @@ export function extractReadableErrorMessage(
       }
     }
     if (
+      trimmed.includes('API_KEY_INVALID') ||
+      trimmed.toLowerCase().includes('api key not valid') ||
+      trimmed.toLowerCase().includes('api key expired')
+    ) {
+      return 'API Key Gemini pada server tidak valid atau kedaluwarsa. Periksa kembali GEMINI_API_KEY di Environment Variables lalu klik Redeploy.';
+    }
+    if (
       trimmed.includes('RESOURCE_EXHAUSTED') ||
       trimmed.includes('exceeded your current quota') ||
       trimmed.includes('GenerateRequestsPerDay')
     ) {
-      return 'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk menambah kuota, atau coba pindai kembali setelah kuota direset.';
+      return 'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Gunakan API key Google AI Studio lain atau aktifkan billing, lalu coba pindai kembali.';
     }
     if (isPageNotFoundBody(trimmed)) {
       return formatApiRecoveryError({
@@ -186,6 +193,16 @@ export function estimateJsonPayloadBytes(payload: unknown): number {
   }
 }
 
+function isVercelGatewaySnippet(snippet: string): boolean {
+  const lower = snippet.toLowerCase();
+  return (
+    lower.includes('a server error has occurred') ||
+    lower.includes('function_invocation_failed') ||
+    lower.includes('function_invocation_timeout') ||
+    lower.includes('an error occurred with your deployment')
+  );
+}
+
 export function formatApiRecoveryError(params: {
   backendReachable: boolean;
   status: number;
@@ -193,11 +210,20 @@ export function formatApiRecoveryError(params: {
 }): string {
   const { backendReachable, status, snippet } = params;
   const cleanSnippet =
-    snippet && !isPageNotFoundBody(snippet) && !snippet.startsWith('<') ? snippet : '';
+    snippet &&
+    !isPageNotFoundBody(snippet) &&
+    !isVercelGatewaySnippet(snippet) &&
+    !snippet.startsWith('<')
+      ? snippet
+      : '';
   const quotedSnippet = cleanSnippet ? `: "${cleanSnippet}"` : '';
 
   if (!backendReachable && (status === 404 || status === 0)) {
     return 'Endpoint server OCR (/api/ocr/grade) belum aktif pada alamat web ini (HTTP 404). Jika Anda menjalankan web yang dideploy (seperti Vercel), pastikan folder /api ikut terdeploy bersama GEMINI_API_KEY lalu Redeploy; atau klik "Muat Ulang Halaman" jika membuka pratinjau AI Studio.';
+  }
+
+  if (status === 504 || status === 502 || isVercelGatewaySnippet(snippet)) {
+    return `Waktu pemrosesan OCR AI di server habis atau fungsi server sementara terputus (HTTP ${status || 504}). Klik tombol "Scan & Koreksi OCR" sekali lagi atau aktifkan Filter Scan LJK sebelum memindai.`;
   }
 
   return `Koneksi ke server AI sempat terputus atau waktu pemrosesan habis (HTTP ${status || 504}${quotedSnippet}). Muat ulang (Refresh) halaman lalu klik tombol scan sekali lagi.`;

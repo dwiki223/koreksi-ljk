@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import {
   formatServerErrorMessage,
+  isServerGeminiConfigured,
   processEssayGradeRequest,
   processOcrGradeRequest,
 } from './server/ocrEngine.ts';
@@ -24,7 +25,7 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true });
+    res.json({ ok: true, runtime: 'node', aiConfigured: isServerGeminiConfigured() });
   });
 
   app.post('/api/essay/grade', async (req, res) => {

@@ -122,11 +122,18 @@ export function formatServerErrorMessage(err: unknown, fallback: string): string
     return 'Format atau ukuran foto LJK tidak dapat dibaca AI. Pastikan foto berformat JPG/PNG/WebP/PDF yang jelas dan tidak rusak.';
   }
   if (
+    msg.includes('API_KEY_INVALID') ||
+    msg.toLowerCase().includes('api key not valid') ||
+    msg.toLowerCase().includes('api key expired')
+  ) {
+    return 'API Key Gemini pada server tidak valid atau sudah kedaluwarsa. Salin ulang API key dari Google AI Studio (https://aistudio.google.com/apikey) ke Vercel Environment Variables (GEMINI_API_KEY) lalu klik Redeploy.';
+  }
+  if (
     msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('exceeded your current quota') ||
     msg.includes('GenerateRequestsPerDay')
   ) {
-    return 'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk menambah kuota, atau coba pindai kembali setelah kuota direset.';
+    return 'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Gunakan API key Google AI Studio lain atau aktifkan billing, lalu coba pindai kembali.';
   }
   return msg;
 }
@@ -152,6 +159,16 @@ function isQuotaExhaustedError(rawMsg: string): boolean {
     rawMsg.includes('429') ||
     rawMsg.includes('GenerateRequestsPerDay') ||
     rawMsg.includes('exceeded your current quota')
+  );
+}
+
+function isInvalidApiKeyError(rawMsg: string): boolean {
+  const lower = rawMsg.toLowerCase();
+  return (
+    rawMsg.includes('API_KEY_INVALID') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api key expired') ||
+    lower.includes('permission_denied') && lower.includes('api key')
   );
 }
 
@@ -203,11 +220,34 @@ export function evaluateKeywordsMatch(
   };
 }
 
+export function resolveServerGeminiApiKey(): string | null {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+    process.env.NEXT_PUBLIC_GEMINI_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const cleaned = raw.trim().replace(/^["']|["']$/g, '').trim();
+    if (cleaned && cleaned !== 'MY_GEMINI_API_KEY') {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
+export function isServerGeminiConfigured(): boolean {
+  return resolveServerGeminiApiKey() !== null;
+}
+
 export function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = resolveServerGeminiApiKey();
   if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY belum dikonfigurasi pada server. Jika aplikasi dideploy di Vercel, tambahkan GEMINI_API_KEY di Project Settings > Environment Variables lalu Redeploy.',
+      'GEMINI_API_KEY belum aktif pada server deployment ini. Di Vercel, pastikan GEMINI_API_KEY disimpan untuk environment Production di Project Settings > Environment Variables lalu klik Redeploy pada deployment terbaru.',
     );
   }
   syncApiKeyCooldownCache(apiKey);
@@ -310,9 +350,9 @@ Kembalikan HANYA JSON sesuai schema:
     thinkingLevel: ThinkingLevel;
     timeoutMs: number;
   }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 18000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 16000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 15000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 14000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12000 },
   ];
 
   const availableGradingModels = gradingModels.filter((c) => !isModelInCooldown(c.model));
@@ -325,10 +365,12 @@ Kembalikan HANYA JSON sesuai schema:
   let essayModelUsed: string | undefined;
   let lastErr: unknown;
   const skippedExhaustedModels = new Set<string>();
+  const essayLoopStart = Date.now();
 
   for (let i = 0; i < activeGradingModels.length; i++) {
     const cand = activeGradingModels[i];
     if (skippedExhaustedModels.has(cand.model)) continue;
+    if (i > 0 && Date.now() - essayLoopStart > 38000) break;
 
     const t0 = Date.now();
     try {
@@ -381,6 +423,9 @@ Kembalikan HANYA JSON sesuai schema:
     } catch (err: unknown) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
+      if (isInvalidApiKeyError(msg)) {
+        throw err;
+      }
       if (isQuotaExhaustedError(msg)) {
         skippedExhaustedModels.add(cand.model);
         modelCooldownUntil.set(cand.model, Date.now() + parseQuotaRetryMs(msg));
@@ -388,7 +433,7 @@ Kembalikan HANYA JSON sesuai schema:
         continue;
       }
       const isTimeout = msg.includes('ESSAY_TIMEOUT_');
-      if (isTimeout) {
+      if (isTimeout || msg.includes('404') || msg.includes('NOT_FOUND')) {
         skippedExhaustedModels.add(cand.model);
       }
       const isTransient =
@@ -639,9 +684,9 @@ Kembalikan HANYA JSON sesuai schema.`;
       thinkingLevel: ThinkingLevel;
       timeoutMs: number;
     }> = [
-      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM, timeoutMs: 18000 },
-      { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 18000 },
-      { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 15000 },
+      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM, timeoutMs: 15000 },
+      { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 14000 },
+      { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12000 },
     ];
 
     const requestParts: Array<
@@ -676,11 +721,15 @@ Kembalikan HANYA JSON sesuai schema.`;
     let sawQuotaExhausted = false;
     const attemptLogs: string[] = [];
     const skippedExhaustedOcrModels = new Set<string>();
+    const ocrLoopStart = Date.now();
 
     for (let attempt = 0; attempt < activeOcrModels.length; attempt++) {
       const candidate = activeOcrModels[attempt];
       if (skippedExhaustedOcrModels.has(candidate.model)) {
         continue;
+      }
+      if (attempt > 0 && Date.now() - ocrLoopStart > 42000) {
+        break;
       }
       const startedAt = Date.now();
       try {
@@ -762,6 +811,10 @@ Kembalikan HANYA JSON sesuai schema.`;
           `${candidate.model}(${elapsed}ms): ${formatServerErrorMessage(err, rawMsg).slice(0, 140)}`,
         );
 
+        if (isInvalidApiKeyError(rawMsg)) {
+          throw err;
+        }
+
         const isQuota = isQuotaExhaustedError(rawMsg);
         if (isQuota) {
           sawQuotaExhausted = true;
@@ -769,18 +822,23 @@ Kembalikan HANYA JSON sesuai schema.`;
           modelCooldownUntil.set(candidate.model, Date.now() + parseQuotaRetryMs(rawMsg));
         }
 
+        const isTimeout = rawMsg.includes('OCR_TIMEOUT_');
+        const isModelUnsupported =
+          rawMsg.includes('404') ||
+          rawMsg.includes('NOT_FOUND') ||
+          rawMsg.includes('not found for API version') ||
+          rawMsg.toLowerCase().includes('thinking');
+        if (isTimeout || isModelUnsupported) {
+          skippedExhaustedOcrModels.add(candidate.model);
+        }
+
         const hasAnotherDifferentModel = activeOcrModels
           .slice(attempt + 1)
           .some((next) => !skippedExhaustedOcrModels.has(next.model));
 
-        if (isQuota && hasAnotherDifferentModel) {
-          console.log(`[OCR] quota exceeded on ${candidate.model}; falling back to next model`);
+        if ((isQuota || isModelUnsupported) && hasAnotherDifferentModel) {
+          console.log(`[OCR] ${candidate.model} unavailable/quota (${elapsed}ms); falling back to next model`);
           continue;
-        }
-
-        const isTimeout = rawMsg.includes('OCR_TIMEOUT_');
-        if (isTimeout) {
-          skippedExhaustedOcrModels.add(candidate.model);
         }
 
         const isTransient =
@@ -799,7 +857,7 @@ Kembalikan HANYA JSON sesuai schema.`;
               status: 429,
               body: {
                 error:
-                  'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk kuota lebih besar, atau coba pindai lagi nanti setelah kuota direset.',
+                  'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Gunakan API key Google AI Studio lain atau aktifkan billing, lalu coba pindai lagi.',
                 details: attemptLogs,
               },
             };
@@ -818,7 +876,7 @@ Kembalikan HANYA JSON sesuai schema.`;
         }
 
         console.log(`[OCR] retrying fallback after ${candidate.model} (${elapsed}ms)`);
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 300));
       }
     }
 

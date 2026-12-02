@@ -78,6 +78,41 @@ export function computeLjkCropRect(
   };
 }
 
+/**
+ * Computes the exact source crop rectangle matching what a user sees inside an
+ * object-cover `<video>` viewport when the LJK guide fills widthCoverage × heightCoverage
+ * of the camera preview.
+ */
+export function computeVisibleCoverCropRect(
+  sourceWidth: number,
+  sourceHeight: number,
+  viewWidth: number,
+  viewHeight: number,
+  widthCoverage = 0.96,
+  heightCoverage = 0.95,
+): CropRect {
+  const swSrc = Math.max(1, Math.round(sourceWidth));
+  const shSrc = Math.max(1, Math.round(sourceHeight));
+  const vw = Math.max(1, Math.round(viewWidth));
+  const vh = Math.max(1, Math.round(viewHeight));
+  const covW = Math.min(1, Math.max(0.5, widthCoverage));
+  const covH = Math.min(1, Math.max(0.5, heightCoverage));
+
+  const coverScale = Math.max(vw / swSrc, vh / shSrc);
+  const visibleSourceW = vw / coverScale;
+  const visibleSourceH = vh / coverScale;
+
+  const cropW = Math.min(swSrc, Math.max(1, Math.round(visibleSourceW * covW)));
+  const cropH = Math.min(shSrc, Math.max(1, Math.round(visibleSourceH * covH)));
+
+  return {
+    sx: Math.max(0, Math.round((swSrc - cropW) / 2)),
+    sy: Math.max(0, Math.round((shSrc - cropH) / 2)),
+    sw: cropW,
+    sh: cropH,
+  };
+}
+
 function clampByte(n: number): number {
   return n < 0 ? 0 : n > 255 ? 255 : Math.round(n);
 }
@@ -165,6 +200,7 @@ export async function processLjkImageDataUrl(
   options: {
     filterId: LjkImageFilterId;
     cropToLjkFrame?: boolean;
+    customCropRect?: CropRect;
     guideCoverage?: number;
     rotationDeg?: number;
     maxEdge?: number;
@@ -176,60 +212,66 @@ export async function processLjkImageDataUrl(
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const crop = options.cropToLjkFrame
-        ? computeLjkCropRect(
-            img.width || 1,
-            img.height || 1,
-            1800 / 1260,
-            options.guideCoverage ?? 0.88,
-          )
-        : { sx: 0, sy: 0, sw: img.width || 1, sh: img.height || 1 };
+      try {
+        const crop = options.customCropRect
+          ? options.customCropRect
+          : options.cropToLjkFrame
+            ? computeLjkCropRect(
+                img.width || 1,
+                img.height || 1,
+                1800 / 1260,
+                options.guideCoverage ?? 0.96,
+              )
+            : { sx: 0, sy: 0, sw: img.width || 1, sh: img.height || 1 };
 
-      const rot = (((options.rotationDeg ?? 0) % 360) + 360) % 360;
-      const swapped = rot === 90 || rot === 270;
+        const rot = (((options.rotationDeg ?? 0) % 360) + 360) % 360;
+        const swapped = rot === 90 || rot === 270;
 
-      const maxEdge = options.maxEdge ?? 1800;
-      const scale = Math.min(1, maxEdge / Math.max(crop.sw, crop.sh));
-      const drawW = Math.max(1, Math.round(crop.sw * scale));
-      const drawH = Math.max(1, Math.round(crop.sh * scale));
+        const maxEdge = options.maxEdge ?? 1800;
+        const scale = Math.min(1, maxEdge / Math.max(crop.sw, crop.sh));
+        const drawW = Math.max(1, Math.round(crop.sw * scale));
+        const drawH = Math.max(1, Math.round(crop.sh * scale));
 
-      const canvas = document.createElement('canvas');
-      canvas.width = swapped ? drawH : drawW;
-      canvas.height = swapped ? drawW : drawH;
+        const canvas = document.createElement('canvas');
+        canvas.width = swapped ? drawH : drawW;
+        canvas.height = swapped ? drawW : drawH;
 
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.save();
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((rot * Math.PI) / 180);
+        ctx.drawImage(
+          img,
+          crop.sx,
+          crop.sy,
+          crop.sw,
+          crop.sh,
+          -drawW / 2,
+          -drawH / 2,
+          drawW,
+          drawH,
+        );
+        ctx.restore();
+
+        if (options.filterId !== 'original') {
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          applyLjkPixelFilter(imageData.data, options.filterId);
+          ctx.putImageData(imageData, 0, 0);
+        }
+
+        const quality = options.jpegQuality ?? 0.92;
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
         resolve(rawDataUrl);
-        return;
       }
-
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      ctx.save();
-      ctx.translate(canvas.width / 2, canvas.height / 2);
-      ctx.rotate((rot * Math.PI) / 180);
-      ctx.drawImage(
-        img,
-        crop.sx,
-        crop.sy,
-        crop.sw,
-        crop.sh,
-        -drawW / 2,
-        -drawH / 2,
-        drawW,
-        drawH,
-      );
-      ctx.restore();
-
-      if (options.filterId !== 'original') {
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        applyLjkPixelFilter(imageData.data, options.filterId);
-        ctx.putImageData(imageData, 0, 0);
-      }
-
-      const quality = options.jpegQuality ?? 0.92;
-      resolve(canvas.toDataURL('image/jpeg', quality));
     };
     img.onerror = () => resolve(rawDataUrl);
     img.src = rawDataUrl;

@@ -73,6 +73,53 @@ function normalizeMode(raw?: string): EssayGradingMode {
   return 'kombinasi';
 }
 
+function formatServerErrorMessage(err: unknown, fallback: string): string {
+  const unwrap = (val: unknown, depth = 0): string => {
+    if (depth > 4 || val == null) return '';
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (!trimmed || trimmed === '[object Object]' || trimmed === 'Error: [object Object]') {
+        return '';
+      }
+      const jsonIdx = trimmed.indexOf('{');
+      if (jsonIdx >= 0 && trimmed.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(trimmed.slice(jsonIdx)) as unknown;
+          const nested = unwrap(parsed, depth + 1);
+          if (nested) return nested;
+        } catch {
+          // ignore
+        }
+      }
+      return trimmed;
+    }
+    if (val instanceof Error) {
+      return unwrap(val.message, depth + 1) || unwrap((val as Error & { cause?: unknown }).cause, depth + 1);
+    }
+    if (typeof val === 'object') {
+      const obj = val as Record<string, unknown>;
+      for (const k of ['error', 'message', 'detail', 'statusText']) {
+        const hit = unwrap(obj[k], depth + 1);
+        if (hit) return hit;
+      }
+      try {
+        const json = JSON.stringify(obj);
+        if (json && json !== '{}') return json.slice(0, 260);
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  };
+
+  const msg = unwrap(err);
+  if (!msg) return fallback;
+  if (msg.toLowerCase().includes('unable to process input image')) {
+    return 'Format atau ukuran foto LJK tidak dapat dibaca AI. Pastikan foto berformat JPG/PNG/WebP/PDF yang jelas dan tidak rusak.';
+  }
+  return msg;
+}
+
 function evaluateKeywordsMatch(
   text: string,
   keywords: string[],
@@ -430,7 +477,7 @@ async function startServer() {
         essayModelUsed,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Gagal menilai ulang jawaban essay.';
+      const message = formatServerErrorMessage(err, 'Gagal menilai ulang jawaban essay.');
       res.status(500).json({ error: message });
     }
   });
@@ -449,7 +496,13 @@ async function startServer() {
         return;
       }
 
-      if (typeof mimeType !== 'string' || !ALLOWED_MIME_TYPES.has(mimeType)) {
+      const dataUrlPrefixMatch = imageBase64.match(/^data:([^;]+);base64,/i);
+      const effectiveMimeType =
+        dataUrlPrefixMatch && ALLOWED_MIME_TYPES.has(dataUrlPrefixMatch[1].toLowerCase())
+          ? dataUrlPrefixMatch[1].toLowerCase()
+          : mimeType;
+
+      if (typeof effectiveMimeType !== 'string' || !ALLOWED_MIME_TYPES.has(effectiveMimeType)) {
         res.status(400).json({ error: 'Format berkas harus JPG, PNG, WebP, atau PDF.' });
         return;
       }
@@ -548,7 +601,7 @@ Kembalikan HANYA JSON sesuai schema.`;
       > = [
         {
           inlineData: {
-            mimeType,
+            mimeType: effectiveMimeType,
             data: cleanBase64,
           },
         },
@@ -800,7 +853,7 @@ Kembalikan HANYA JSON sesuai schema.`;
         maxTotalScore,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Terjadi kesalahan saat memindai LJK.';
+      const message = formatServerErrorMessage(err, 'Terjadi kesalahan saat memindai LJK.');
       console.error('OCR grade error:', message);
       res.status(500).json({ error: message });
     }
@@ -813,7 +866,7 @@ Kembalikan HANYA JSON sesuai schema.`;
   // Ensure JSON parse / payload-too-large / API errors always return JSON instead of HTML
   app.use(
     (
-      err: { status?: number; type?: string; message?: string },
+      err: { status?: number; type?: string; message?: unknown },
       _req: express.Request,
       res: express.Response,
       _next: express.NextFunction,
@@ -822,7 +875,7 @@ Kembalikan HANYA JSON sesuai schema.`;
       const message =
         err.type === 'entity.too.large'
           ? 'Ukuran foto/PDF LJK terlalu besar untuk diproses. Kompres atau ambil ulang foto.'
-          : err.message || 'Terjadi kesalahan pada server.';
+          : formatServerErrorMessage(err.message ?? err, 'Terjadi kesalahan pada server.');
       res.status(status).json({ error: message });
     },
   );

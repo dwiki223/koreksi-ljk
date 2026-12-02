@@ -9,10 +9,7 @@ export function isAuthBridgeUrl(url: string): boolean {
 
 export function isAuthBridgeBody(rawText: string): boolean {
   const lower = rawText.toLowerCase();
-  return (
-    lower.includes('__cookie_check') ||
-    lower.includes('applet-auth-bridge')
-  );
+  return lower.includes('__cookie_check') || lower.includes('applet-auth-bridge');
 }
 
 export function parseNonJsonMarker(message: string): ParsedNonJsonMarker | null {
@@ -23,6 +20,82 @@ export function parseNonJsonMarker(message: string): ParsedNonJsonMarker | null 
     status: Number(match[1] || 0),
     snippet: match[2] || '',
   };
+}
+
+function isPlaceholderObjectString(text: string): boolean {
+  const t = text.trim();
+  return t === '' || t === '[object Object]' || t === 'Error: [object Object]';
+}
+
+/**
+ * Safely converts any thrown value, API payload error object, or JSON-wrapped
+ * error string into a clean human-readable message. Never returns "[object Object]".
+ */
+export function extractReadableErrorMessage(
+  input: unknown,
+  fallback = 'Terjadi kesalahan saat memproses permintaan.',
+  depth = 0,
+): string {
+  if (depth > 4 || input == null) return fallback;
+
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (isPlaceholderObjectString(trimmed)) return fallback;
+
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      trimmed.includes('{"error":')
+    ) {
+      const jsonStart = trimmed.indexOf('{');
+      if (jsonStart >= 0) {
+        try {
+          const parsed = JSON.parse(trimmed.slice(jsonStart)) as unknown;
+          const extracted = extractReadableErrorMessage(parsed, '', depth + 1);
+          if (extracted && !isPlaceholderObjectString(extracted)) {
+            return extracted;
+          }
+        } catch {
+          // keep trimmed string
+        }
+      }
+    }
+    return trimmed;
+  }
+
+  if (input instanceof Error) {
+    const msg = extractReadableErrorMessage(input.message, '', depth + 1);
+    if (msg && !isPlaceholderObjectString(msg)) return msg;
+    const causeMsg = extractReadableErrorMessage(
+      (input as Error & { cause?: unknown }).cause,
+      '',
+      depth + 1,
+    );
+    return causeMsg || fallback;
+  }
+
+  if (typeof input === 'object') {
+    const obj = input as Record<string, unknown>;
+    for (const key of ['error', 'message', 'detail', 'details', 'statusText', 'reason']) {
+      if (obj[key] !== undefined && obj[key] !== null) {
+        const nested = extractReadableErrorMessage(obj[key], '', depth + 1);
+        if (nested && !isPlaceholderObjectString(nested)) {
+          return nested;
+        }
+      }
+    }
+    try {
+      const serialized = JSON.stringify(obj);
+      if (serialized && serialized !== '{}' && serialized !== '[]') {
+        return serialized.slice(0, 260);
+      }
+    } catch {
+      return fallback;
+    }
+    return fallback;
+  }
+
+  const primitive = String(input).trim();
+  return isPlaceholderObjectString(primitive) ? fallback : primitive;
 }
 
 export function formatApiRecoveryError(params: {

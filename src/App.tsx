@@ -45,6 +45,7 @@ import {
   type LjkTemplateSettings,
 } from './utils/ljkTemplateConfig';
 import { sortStudentsByClass } from './utils/scoring';
+import { extractReadableErrorMessage } from './utils/apiRecovery';
 
 const STORAGE_EXAM_KEY = 'ljkscan_exam_config_v1';
 const STORAGE_STUDENTS_KEY = 'ljkscan_students_v1';
@@ -226,9 +227,9 @@ export default function App() {
       } catch (err: unknown) {
         if (!cancelled) {
           setGlobalError(
-            err instanceof Error
-              ? formatFirestoreUiError(err)
-              : 'Gagal menghubungkan ke Cloud Firestore.',
+            formatFirestoreUiError(
+              new Error(extractReadableErrorMessage(err, 'Gagal menghubungkan ke Cloud Firestore.')),
+            ),
           );
         }
       }
@@ -315,9 +316,7 @@ export default function App() {
         setAccessToken(token);
       }
     } catch (err: unknown) {
-      setGlobalError(
-        err instanceof Error ? err.message : 'Gagal menghubungkan akun Firebase.',
-      );
+      setGlobalError(extractReadableErrorMessage(err, 'Gagal menghubungkan akun Firebase.'));
     } finally {
       setIsLoggingIn(false);
     }
@@ -336,9 +335,7 @@ export default function App() {
         );
       }
     } catch (err: unknown) {
-      setGlobalError(
-        err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.',
-      );
+      setGlobalError(extractReadableErrorMessage(err, 'Gagal masuk dengan akun Google.'));
     } finally {
       setIsLoggingIn(false);
     }
@@ -360,7 +357,7 @@ export default function App() {
       examSaveTimerRef.current = window.setTimeout(() => {
         saveExamToFirestore(googleUser.uid, next, latestSheetRef.current).catch((err) => {
           setGlobalError(
-            err instanceof Error ? err.message : 'Gagal menyimpan kunci ujian ke Firestore.',
+            extractReadableErrorMessage(err, 'Gagal menyimpan kunci ujian ke Firestore.'),
           );
         });
       }, 450);
@@ -374,7 +371,7 @@ export default function App() {
     if (googleUser && firestoreReady) {
       syncRosterChangesToFirestore(googleUser.uid, examConfig.id, prev, sortedNext).catch((err) => {
         setGlobalError(
-          err instanceof Error ? err.message : 'Gagal menyinkronkan data siswa ke Firestore.',
+          extractReadableErrorMessage(err, 'Gagal menyinkronkan data siswa ke Firestore.'),
         );
       });
     }

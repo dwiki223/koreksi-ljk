@@ -13,8 +13,13 @@ import {
   evaluateEssayKeywords,
 } from './scoring';
 import { computeLjkPGColumns, matchSubjectBubble } from './ljkTemplateConfig';
-import { applyLjkPixelFilter, computeLjkCropRect } from './ljkImageFilter';
 import {
+  applyLjkPixelFilter,
+  computeLjkCropRect,
+  computeVisibleCoverCropRect,
+} from './ljkImageFilter';
+import {
+  extractReadableErrorMessage,
   formatApiRecoveryError,
   isAuthBridgeBody,
   isAuthBridgeUrl,
@@ -223,5 +228,35 @@ test('apiRecovery parses non-JSON HTTP markers, detects auth bridge, and formats
   assert.ok(msgTransient.includes('HTTP 504'));
   assert.ok(msgTransient.includes('Gateway timeout'));
 });
+
+test('extractReadableErrorMessage unwraps nested objects and never returns [object Object]', () => {
+  assert.equal(
+    extractReadableErrorMessage({ error: { code: 400, message: 'Bad image data' } }, 'Fallback'),
+    'Bad image data',
+  );
+  assert.equal(
+    extractReadableErrorMessage(new Error('[object Object]'), 'Fallback aman'),
+    'Fallback aman',
+  );
+  assert.equal(
+    extractReadableErrorMessage(
+      'got status: INVALID_ARGUMENT. {"error":{"code":400,"message":"Invalid image"}}',
+      'Fallback',
+    ),
+    'Invalid image',
+  );
+  assert.equal(
+    extractReadableErrorMessage({ custom: 123 }, 'Fallback'),
+    '{"custom":123}',
+  );
+});
+
+test('computeVisibleCoverCropRect scales full-camera LJK framing box cleanly', () => {
+  const crop = computeVisibleCoverCropRect(1920, 1080, 1280, 800, 0.96, 0.95);
+  assert.ok(crop.sw >= 1600 && crop.sw <= 1920);
+  assert.ok(crop.sh >= 1000 && crop.sh <= 1080);
+  assert.ok(crop.sx >= 0 && crop.sy >= 0);
+});
+
 
 

@@ -25,6 +25,7 @@ import type {
   PGQuestionKey,
   StudentRecord,
 } from '../types';
+import { compareStudentsByClass, normalizeEssayGradingMode } from '../utils/scoring';
 
 export const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
 
@@ -126,6 +127,13 @@ function sanitizeExamPayload(
       number: Number(e.number) || idx + 1,
       prompt: clampString(e.prompt, 1000, `Soal Essay ${idx + 1}`),
       rubric: clampString(e.rubric, 2000, ''),
+      keywords: Array.isArray(e.keywords)
+        ? e.keywords
+            .slice(0, 20)
+            .map((k) => clampString(k, 80))
+            .filter(Boolean)
+        : [],
+      gradingMode: normalizeEssayGradingMode(e.gradingMode),
       weight: Math.max(0, Number(e.weight) || 0),
     }));
 
@@ -172,7 +180,21 @@ function sanitizeStudentPayload(
       Math.min(100000, Number(student.result.maxTotalScore) || 0),
     );
     base.pgResults = (student.result.pgResults || []).slice(0, 100);
-    base.essayResults = (student.result.essayResults || []).slice(0, 30);
+    base.essayResults = (student.result.essayResults || []).slice(0, 30).map((er) => ({
+      number: Number(er.number) || 1,
+      transcribedText: clampString(er.transcribedText, 4000, '(Tidak terbaca / kosong)'),
+      score: Math.max(0, Math.min(100000, Number(er.score) || 0)),
+      maxWeight: Math.max(0, Math.min(100000, Number(er.maxWeight) || 0)),
+      feedback: clampString(er.feedback, 1500, ''),
+      gradingMode: normalizeEssayGradingMode(er.gradingMode),
+      matchedKeywords: Array.isArray(er.matchedKeywords)
+        ? er.matchedKeywords.slice(0, 20).map((k) => clampString(k, 80)).filter(Boolean)
+        : [],
+      missingKeywords: Array.isArray(er.missingKeywords)
+        ? er.missingKeywords.slice(0, 20).map((k) => clampString(k, 80)).filter(Boolean)
+        : [],
+      conceptScoreNote: er.conceptScoreNote ? clampString(er.conceptScoreNote, 600) : '',
+    }));
     base.scannedAt = clampString(student.result.scannedAt, 64);
     if (student.result.detectedSheetName) {
       base.detectedSheetName = clampString(student.result.detectedSheetName, 150);
@@ -338,7 +360,7 @@ export function subscribeStudents(
         };
       });
 
-      records.sort((a, b) => a.nis.localeCompare(b.nis, 'id'));
+      records.sort(compareStudentsByClass);
       onData(records);
     },
     (error) => {

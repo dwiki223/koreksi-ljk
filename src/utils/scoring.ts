@@ -1,4 +1,5 @@
 import type {
+  EssayGradingMode,
   EssayQuestionKey,
   EssayResultItem,
   ExamConfig,
@@ -13,6 +14,130 @@ const VALID_PG_OPTIONS = new Set<PGOption>(['A', 'B', 'C', 'D', 'E']);
 
 export function roundScore(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+/**
+ * Normalizes Indonesian class strings (e.g. "VII-A", "IX B", "10 IPA 1")
+ * so Roman numerals VII/VIII/IX/X/XI/XII and numeric grades sort intuitively.
+ */
+function classSortKey(rawClass: string): { tier: number; normalized: string } {
+  const cleaned = (rawClass ?? '').trim().toUpperCase();
+  if (!cleaned || cleaned === '-') {
+    return { tier: 9999, normalized: 'ZZZ' };
+  }
+  const romanMatch = cleaned.match(/^(XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)\b(.*)$/);
+  const romanMap: Record<string, number> = {
+    I: 1,
+    II: 2,
+    III: 3,
+    IV: 4,
+    V: 5,
+    VI: 6,
+    VII: 7,
+    VIII: 8,
+    IX: 9,
+    X: 10,
+    XI: 11,
+    XII: 12,
+  };
+  if (romanMatch) {
+    const gradeNum = romanMap[romanMatch[1]] ?? 99;
+    return {
+      tier: gradeNum,
+      normalized: `${String(gradeNum).padStart(3, '0')}${romanMatch[2].trim()}`,
+    };
+  }
+  const numMatch = cleaned.match(/^(\d+)(.*)$/);
+  if (numMatch) {
+    const gradeNum = Number(numMatch[1]);
+    return {
+      tier: gradeNum,
+      normalized: `${String(gradeNum).padStart(3, '0')}${numMatch[2].trim()}`,
+    };
+  }
+  return { tier: 5000, normalized: cleaned };
+}
+
+export function compareStudentsByClass(a: StudentRecord, b: StudentRecord): number {
+  const ka = classSortKey(a.className);
+  const kb = classSortKey(b.className);
+  if (ka.tier !== kb.tier) return ka.tier - kb.tier;
+
+  const classCmp = ka.normalized.localeCompare(kb.normalized, 'id', {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (classCmp !== 0) return classCmp;
+
+  const nameCmp = (a.name || '').localeCompare(b.name || '', 'id', {
+    sensitivity: 'base',
+  });
+  if (nameCmp !== 0) return nameCmp;
+
+  return (a.nis || '').localeCompare(b.nis || '', 'id', {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
+export function sortStudentsByClass(students: StudentRecord[]): StudentRecord[] {
+  return [...students].sort(compareStudentsByClass);
+}
+
+export function parseKeywordsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,;\n]+/)) {
+    const trimmed = part.trim().slice(0, 80);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export function evaluateEssayKeywords(
+  transcribedText: string,
+  keywords: string[],
+): { matched: string[]; missing: string[]; ratio: number } {
+  const cleanKeywords = keywords.map((k) => k.trim()).filter(Boolean);
+  if (cleanKeywords.length === 0) {
+    return { matched: [], missing: [], ratio: 0 };
+  }
+
+  const normalizeText = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[.,;:!?()"'[\]{}]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const normalizedEssay = ` ${normalizeText(transcribedText)} `;
+  const compactEssay = normalizeText(transcribedText).replace(/\s+/g, '');
+
+  const matched: string[] = [];
+  const missing: string[] = [];
+
+  for (const kw of cleanKeywords) {
+    const normKw = normalizeText(kw);
+    if (!normKw) continue;
+    const compactKw = normKw.replace(/\s+/g, '');
+    const found =
+      normalizedEssay.includes(` ${normKw} `) ||
+      normalizedEssay.includes(normKw) ||
+      (compactKw.length >= 3 && compactEssay.includes(compactKw));
+    if (found) {
+      matched.push(kw);
+    } else {
+      missing.push(kw);
+    }
+  }
+
+  const ratio = cleanKeywords.length > 0 ? matched.length / cleanKeywords.length : 0;
+  return { matched, missing, ratio };
 }
 
 export function computeMaxScore(config: ExamConfig): {
@@ -81,11 +206,19 @@ export function clampEssayScore(rawScore: number, maxWeight: number): number {
   return roundScore(Math.min(safeMax, Math.max(0, safeVal)));
 }
 
+export function normalizeEssayGradingMode(raw?: string): EssayGradingMode {
+  if (raw === 'kata_kunci' || raw === 'konsep' || raw === 'kombinasi') {
+    return raw;
+  }
+  return 'kombinasi';
+}
+
 export function recalculateStudentResult(
   pgResults: PGResultItem[],
   essayResults: EssayResultItem[],
   scannedAt: string,
   meta?: {
+    modelUsed?: string;
     imagePreviewDataUrl?: string;
     detectedSheetName?: string;
     detectedSheetNis?: string;
@@ -98,6 +231,7 @@ export function recalculateStudentResult(
 
   return {
     scannedAt,
+    modelUsed: meta?.modelUsed,
     imagePreviewDataUrl: meta?.imagePreviewDataUrl,
     detectedSheetName: meta?.detectedSheetName,
     detectedSheetNis: meta?.detectedSheetNis,
@@ -141,6 +275,8 @@ export function updateEssayKeysCount(
         number: i,
         prompt: `Soal Essay ${i}`,
         rubric: '',
+        keywords: [],
+        gradingMode: 'kombinasi',
         weight: defaultWeight,
       },
     );

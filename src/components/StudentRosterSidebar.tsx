@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Search, Upload, CheckCircle2, Clock } from 'lucide-react';
 import type { StudentRecord } from '../types';
+import { sortStudentsByClass } from '../utils/scoring';
 
 interface StudentRosterSidebarProps {
   students: StudentRecord[];
@@ -17,6 +18,15 @@ export function StudentRosterSidebar({
 }: StudentRosterSidebarProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'pending' | 'graded'>('all');
+  const [classFilter, setClassFilter] = useState<string>('ALL');
+
+  const classOptions = useMemo(() => {
+    const unique = new Set<string>();
+    for (const s of sortStudentsByClass(students)) {
+      if (s.className && s.className !== '-') unique.add(s.className);
+    }
+    return Array.from(unique);
+  }, [students]);
 
   const counts = useMemo(() => {
     const graded = students.filter((s) => s.status === 'graded').length;
@@ -29,7 +39,8 @@ export function StudentRosterSidebar({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return students.filter((s) => {
+    return sortStudentsByClass(students).filter((s) => {
+      if (classFilter !== 'ALL' && s.className !== classFilter) return false;
       if (filter !== 'all' && s.status !== filter) return false;
       if (!q) return true;
       return (
@@ -38,7 +49,7 @@ export function StudentRosterSidebar({
         s.className.toLowerCase().includes(q)
       );
     });
-  }, [students, query, filter]);
+  }, [students, query, filter, classFilter]);
 
   return (
     <aside
@@ -50,7 +61,7 @@ export function StudentRosterSidebar({
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Daftar Siswa</h2>
             <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-              {counts.graded} selesai · {counts.pending} belum
+              Urut kelas · {counts.graded} selesai · {counts.pending} belum
             </p>
           </div>
           <button
@@ -62,6 +73,27 @@ export function StudentRosterSidebar({
             Impor CSV
           </button>
         </div>
+
+        {classOptions.length > 1 && (
+          <div className="mt-2.5 flex items-center gap-2">
+            <label htmlFor="roster-class-filter" className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+              Kelas:
+            </label>
+            <select
+              id="roster-class-filter"
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-teal-600 focus:bg-white focus:outline-none"
+            >
+              <option value="ALL">Semua Kelas ({classOptions.length})</option>
+              {classOptions.map((cls) => (
+                <option key={cls} value={cls}>
+                  Kelas {cls}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="relative mt-3">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />

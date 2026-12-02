@@ -9,7 +9,9 @@ import {
   Loader2,
   Printer,
   RefreshCw,
+  RotateCw,
   ScanLine,
+  SlidersHorizontal,
   Sparkles,
   Upload,
   X,
@@ -24,11 +26,17 @@ import type {
 import {
   clampEssayScore,
   computeMaxScore,
+  normalizeEssayGradingMode,
   recalculateStudentResult,
   roundScore,
 } from '../utils/scoring';
 import { generateLjkSheetImage } from '../utils/ljkSampleGenerator';
 import type { LjkTemplateSettings } from '../utils/ljkTemplateConfig';
+import {
+  LJK_FILTER_PRESETS,
+  processLjkImageDataUrl,
+  type LjkImageFilterId,
+} from '../utils/ljkImageFilter';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LjkFormatModal } from './LjkFormatModal';
 
@@ -65,11 +73,17 @@ export function ScannerWorkspace({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  const [rawImageUrl, setRawImageUrl] = useState<string | null>(null);
   const [stagedImageUrl, setStagedImageUrl] = useState<string | null>(null);
   const [stagedMimeType, setStagedMimeType] = useState<string>('image/png');
   const [stagedFileName, setStagedFileName] = useState<string>('');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [activeFilter, setActiveFilter] = useState<LjkImageFilterId>('ljk_scan');
+  const [cropCameraToFrame, setCropCameraToFrame] = useState(true);
+  const [rotationDeg, setRotationDeg] = useState(0);
+  const [isApplyingFilter, setIsApplyingFilter] = useState(false);
+  const [isRegradingEssay, setIsRegradingEssay] = useState(false);
 
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -80,16 +94,22 @@ export function ScannerWorkspace({
 
   const { pgMax, essayMax, totalMax } = computeMaxScore(examConfig);
   const visibleOptions = ALL_OPTIONS.slice(0, examConfig.pgOptionsCount);
+  const activeFilterPreset =
+    LJK_FILTER_PRESETS.find((f) => f.id === activeFilter) ?? LJK_FILTER_PRESETS[0];
 
   // Sync staged image when switching selected student
   useEffect(() => {
     setScanError(null);
     setSyncNotice(null);
     setCameraError(null);
+    setRotationDeg(0);
     if (student?.result?.imagePreviewDataUrl) {
-      setStagedImageUrl(student.result.imagePreviewDataUrl);
-      setStagedMimeType('image/png');
+      const savedUrl = student.result.imagePreviewDataUrl;
+      setRawImageUrl(savedUrl);
+      setStagedImageUrl(savedUrl);
+      setStagedMimeType(savedUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg');
     } else {
+      setRawImageUrl(null);
       setStagedImageUrl(null);
     }
   }, [student?.id]);
@@ -115,7 +135,7 @@ export function ScannerWorkspace({
     setCameraError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1600 } },
+        video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
       });
       streamRef.current = stream;
       setCameraActive(true);
@@ -131,7 +151,28 @@ export function ScannerWorkspace({
     }
   };
 
-  const captureFromCamera = () => {
+  const applyFilterToRaw = async (
+    sourceUrl: string,
+    filterId: LjkImageFilterId,
+    rotDeg: number,
+    cropToFrame = false,
+  ) => {
+    setIsApplyingFilter(true);
+    try {
+      const processed = await processLjkImageDataUrl(sourceUrl, {
+        filterId,
+        cropToLjkFrame: cropToFrame,
+        guideCoverage: 0.88,
+        rotationDeg: rotDeg,
+      });
+      setStagedImageUrl(processed);
+      setStagedMimeType('image/jpeg');
+    } finally {
+      setIsApplyingFilter(false);
+    }
+  };
+
+  const captureFromCamera = async () => {
     const video = videoRef.current;
     if (!video) return;
     const canvas = document.createElement('canvas');
@@ -140,10 +181,23 @@ export function ScannerWorkspace({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-    setStagedImageUrl(dataUrl);
-    setStagedMimeType('image/jpeg');
+    const rawCapture = canvas.toDataURL('image/jpeg', 0.94);
     stopCamera();
+    setRotationDeg(0);
+
+    // If LJK frame cropping is enabled, crop first so subsequent filter switches preserve framing
+    const framedRaw = cropCameraToFrame
+      ? await processLjkImageDataUrl(rawCapture, {
+          filterId: 'original',
+          cropToLjkFrame: true,
+          guideCoverage: 0.88,
+          rotationDeg: 0,
+        })
+      : rawCapture;
+
+    setRawImageUrl(framedRaw);
+    setStagedFileName('kamera-ljk.jpg');
+    await applyFilterToRaw(framedRaw, activeFilter, 0, false);
   };
 
   const handleFileUpload = (file: File | undefined) => {
@@ -156,43 +210,20 @@ export function ScannerWorkspace({
         ? 'application/pdf'
         : 'image/jpeg';
     setStagedFileName(file.name);
+    setRotationDeg(0);
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result !== 'string') return;
       const rawDataUrl = reader.result;
       if (mime === 'application/pdf') {
+        setRawImageUrl(null);
         setStagedImageUrl(rawDataUrl);
         setStagedMimeType(mime);
         return;
       }
 
-      // Normalize oversized raster uploads (e.g., 12MP phone photos) to max 1800px JPEG for rapid OCR
-      const img = new Image();
-      img.onload = () => {
-        const maxEdge = 1800;
-        const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
-        if (scale < 1 || rawDataUrl.length > 700_000) {
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            setStagedImageUrl(canvas.toDataURL('image/jpeg', 0.9));
-            setStagedMimeType('image/jpeg');
-            return;
-          }
-        }
-        setStagedImageUrl(rawDataUrl);
-        setStagedMimeType(mime);
-      };
-      img.onerror = () => {
-        setStagedImageUrl(rawDataUrl);
-        setStagedMimeType(mime);
-      };
-      img.src = rawDataUrl;
+      setRawImageUrl(rawDataUrl);
+      await applyFilterToRaw(rawDataUrl, activeFilter, 0, false);
     };
     reader.readAsDataURL(file);
   };
@@ -200,6 +231,7 @@ export function ScannerWorkspace({
   const handleGenerateDemoSheet = () => {
     if (!student) return;
     setScanError(null);
+    setRotationDeg(0);
     const dataUrl = generateLjkSheetImage(
       examConfig,
       student,
@@ -207,6 +239,7 @@ export function ScannerWorkspace({
       templateSettings,
       'image/jpeg',
     );
+    setRawImageUrl(dataUrl);
     setStagedImageUrl(dataUrl);
     setStagedMimeType('image/jpeg');
     setStagedFileName('');
@@ -250,6 +283,7 @@ export function ScannerWorkspace({
 
       const fullResult: StudentScanResult = {
         scannedAt: payload.scannedAt || new Date().toISOString(),
+        modelUsed: payload.modelUsed,
         detectedSheetName: payload.detectedSheetName || '',
         detectedSheetNis: payload.detectedSheetNis || '',
         imagePreviewDataUrl: stagedMimeType === 'application/pdf' ? undefined : stagedImageUrl,
@@ -343,6 +377,51 @@ export function ScannerWorkspace({
       },
     );
     await onSaveStudentResult(student.id, nextResult);
+  };
+
+  const handleRegradeEssaysWithAI = async () => {
+    if (!student?.result || examConfig.essayQuestions.length === 0) return;
+    setScanError(null);
+    setSyncNotice(null);
+    setIsRegradingEssay(true);
+    try {
+      const response = await fetch('/api/essay/grade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          studentName: student.name,
+          essayQuestions: examConfig.essayQuestions,
+          essayAnswers: student.result.essayResults.map((er) => ({
+            number: er.number,
+            transcribedText: er.transcribedText,
+          })),
+        }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload?.error || `Penilaian AI gagal (HTTP ${response.status})`);
+      }
+
+      const nextResult = recalculateStudentResult(
+        student.result.pgResults,
+        payload.essayResults || student.result.essayResults,
+        student.result.scannedAt,
+        {
+          modelUsed: payload.essayModelUsed || student.result.modelUsed,
+          imagePreviewDataUrl: student.result.imagePreviewDataUrl,
+          detectedSheetName: student.result.detectedSheetName,
+          detectedSheetNis: student.result.detectedSheetNis,
+        },
+      );
+      await onSaveStudentResult(student.id, nextResult);
+      setSyncNotice(`Penilaian AI Essay untuk ${student.name} diperbarui sesuai kunci & rubrik terbaru.`);
+    } catch (err: unknown) {
+      setScanError(
+        err instanceof Error ? err.message : 'Gagal menilai ulang essay dengan AI.',
+      );
+    } finally {
+      setIsRegradingEssay(false);
+    }
   };
 
   const handleConfirmManualSheetWrite = async () => {
@@ -549,24 +628,92 @@ export function ScannerWorkspace({
           )}
         </div>
 
-        {/* Camera Feed */}
+        {/* Camera Feed with Precision LJK Alignment Overlay & Live Filter */}
         {cameraActive && (
-          <div className="mt-5 overflow-hidden rounded-xl border border-slate-200 bg-slate-950 p-3">
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className="mx-auto max-h-[380px] w-full rounded-lg object-contain"
-            />
-            <div className="mt-3 flex justify-center">
+          <div className="mt-5 overflow-hidden rounded-xl border border-slate-200 bg-slate-950 p-4">
+            <div className="relative mx-auto flex max-h-[440px] w-full items-center justify-center overflow-hidden rounded-lg bg-black">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`max-h-[440px] w-full object-cover transition-[filter] duration-150 ${activeFilterPreset.videoFilterClass}`}
+              />
+
+              {/* LJK Sumatif 2-Half Landscape Framing Guide */}
+              <div
+                aria-label="Bingkai Panduan Bentuk LJK"
+                className="pointer-events-none absolute inset-0 flex items-center justify-center p-4"
+              >
+                <div className="relative aspect-[10/7] h-[88%] max-w-[88%] rounded-sm border border-emerald-400/75 shadow-[0_0_0_9999px_rgba(2,6,23,0.52)]">
+                  {/* 4 Registration Corner Brackets */}
+                  <span className="absolute -left-0.5 -top-0.5 h-5 w-5 border-l-3 border-t-3 border-emerald-400" />
+                  <span className="absolute -right-0.5 -top-0.5 h-5 w-5 border-r-3 border-t-3 border-emerald-400" />
+                  <span className="absolute -bottom-0.5 -left-0.5 h-5 w-5 border-b-3 border-l-3 border-emerald-400" />
+                  <span className="absolute -bottom-0.5 -right-0.5 h-5 w-5 border-b-3 border-r-3 border-emerald-400" />
+
+                  {/* Center Fold Divider matching LJK Sumatif 2-half sheet */}
+                  <div className="absolute inset-y-2 left-1/2 w-px -translate-x-1/2 border-l border-dashed border-emerald-300/70" />
+
+                  <div className="flex h-full w-full justify-between p-2 text-[10px] font-semibold tracking-wide text-emerald-100">
+                    <span className="h-fit rounded bg-slate-950/65 px-2 py-0.5">
+                      KIRI: Identitas &amp; PG
+                    </span>
+                    <span className="h-fit rounded bg-slate-950/65 px-2 py-0.5">
+                      KANAN: Essay Bergaris
+                    </span>
+                  </div>
+
+                  <p className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded bg-slate-950/75 px-2.5 py-0.5 text-[10px] font-medium text-emerald-200 whitespace-nowrap">
+                    Paskan 4 sudut kertas LJK ke dalam bingkai hijau
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Filter Preset Controls */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-900/90 px-3.5 py-2.5 text-xs text-slate-200">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1.5 mr-1 text-[11px] font-semibold text-emerald-300">
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Filter LJK:
+                </span>
+                {LJK_FILTER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={activeFilter === preset.id}
+                    onClick={() => setActiveFilter(preset.id)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      activeFilter === preset.id
+                        ? 'bg-emerald-600 text-white font-semibold'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cropCameraToFrame}
+                  onChange={(e) => setCropCameraToFrame(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-800 text-emerald-500"
+                />
+                Potong otomatis sesuai bingkai LJK
+              </label>
+            </div>
+
+            <div className="mt-3 flex justify-center gap-3">
               <button
                 type="button"
                 onClick={captureFromCamera}
                 className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-5 py-2 text-sm font-semibold text-white hover:bg-teal-500"
               >
                 <Camera className="h-4 w-4" />
-                Ambil Foto Lembar Jawaban
+                Ambil Foto LJK ({activeFilterPreset.label})
               </button>
             </div>
           </div>
@@ -645,13 +792,61 @@ export function ScannerWorkspace({
                 </p>
               </div>
             ) : (
-              <div className="mt-4 overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-                <img
-                  src={stagedImageUrl}
-                  alt={`Lembar jawaban ${student.name}`}
-                  referrerPolicy="no-referrer"
-                  className="max-h-[580px] w-full object-contain"
-                />
+              <div className="mt-4 space-y-3">
+                <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                  <img
+                    src={stagedImageUrl}
+                    alt={`Lembar jawaban ${student.name}`}
+                    referrerPolicy="no-referrer"
+                    className="max-h-[540px] w-full object-contain"
+                  />
+                </div>
+
+                {/* Post-capture / Upload Image Filter & Rotate Controls */}
+                {rawImageUrl && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700">
+                        <SlidersHorizontal className="h-3.5 w-3.5 text-teal-700" />
+                        Filter LJK:
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isApplyingFilter}
+                        onClick={() => {
+                          const nextRot = (rotationDeg + 90) % 360;
+                          setRotationDeg(nextRot);
+                          void applyFilterToRaw(rawImageUrl, activeFilter, nextRot, false);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        <RotateCw className="h-3 w-3" />
+                        Putar 90°
+                      </button>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-1.5">
+                      {LJK_FILTER_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={isApplyingFilter}
+                          aria-pressed={activeFilter === preset.id}
+                          onClick={() => {
+                            setActiveFilter(preset.id);
+                            void applyFilterToRaw(rawImageUrl, preset.id, rotationDeg, false);
+                          }}
+                          className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            activeFilter === preset.id
+                              ? 'bg-teal-700 text-white font-semibold'
+                              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )
           ) : (
@@ -777,13 +972,30 @@ export function ScannerWorkspace({
 
           {/* Essay Breakdown */}
           <div className="rounded-xl border border-slate-200 bg-white">
-            <div className="border-b border-slate-200 px-5 py-4">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Hasil OCR &amp; Penilaian Essay ({examConfig.essayQuestions.length} Soal)
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Transkripsi tulisan dan skor dapat disesuaikan langsung sesuai kebijakan guru.
-              </p>
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Hasil OCR &amp; Penilaian Essay ({examConfig.essayQuestions.length} Soal)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Penilaian otomatis berbasis konsep AI &amp; kata kunci, atau sesuaikan skor secara manual.
+                </p>
+              </div>
+              {res && res.essayResults.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isRegradingEssay}
+                  onClick={handleRegradeEssaysWithAI}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {isRegradingEssay ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Nilai Ulang Essay (AI)
+                </button>
+              )}
             </div>
 
             {!res ? (
@@ -800,14 +1012,31 @@ export function ScannerWorkspace({
                   const keyInfo = examConfig.essayQuestions.find(
                     (eq) => eq.number === er.number,
                   );
+                  const mode = normalizeEssayGradingMode(
+                    er.gradingMode || keyInfo?.gradingMode,
+                  );
+                  const modeLabel =
+                    mode === 'konsep'
+                      ? 'Konsep AI'
+                      : mode === 'kata_kunci'
+                        ? 'Kata Kunci'
+                        : 'Kombinasi Konsep & Kata Kunci';
+                  const matched = er.matchedKeywords ?? [];
+                  const missing = er.missingKeywords ?? [];
+
                   return (
                     <div key={er.number} className="p-5 space-y-3">
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-slate-900">
-                            Essay No. {er.number}
-                            {keyInfo?.prompt ? ` — ${keyInfo.prompt}` : ''}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-xs font-semibold text-slate-900">
+                              Essay No. {er.number}
+                              {keyInfo?.prompt ? ` — ${keyInfo.prompt}` : ''}
+                            </p>
+                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                              {modeLabel}
+                            </span>
+                          </div>
                           {keyInfo?.rubric && (
                             <p className="mt-0.5 text-xs text-slate-500">
                               Rubrik: {keyInfo.rubric}
@@ -860,6 +1089,28 @@ export function ScannerWorkspace({
                           className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
                         />
                       </div>
+
+                      {(matched.length > 0 || missing.length > 0) && (
+                        <div className="flex flex-wrap gap-3 text-[11px]">
+                          {matched.length > 0 && (
+                            <span className="text-emerald-700">
+                              <strong>Kata kunci terpenuhi:</strong> {matched.join(', ')}
+                            </span>
+                          )}
+                          {missing.length > 0 && (
+                            <span className="text-amber-700">
+                              <strong>Belum terlihat:</strong> {missing.join(', ')}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {er.conceptScoreNote && (
+                        <p className="text-xs text-teal-800">
+                          <strong className="font-medium">Penilaian Konsep AI:</strong>{' '}
+                          {er.conceptScoreNote}
+                        </p>
+                      )}
 
                       <p className="text-xs text-slate-600">
                         <strong className="font-medium text-slate-800">Evaluasi:</strong>{' '}

@@ -1,9 +1,18 @@
 import { useState } from 'react';
 import { Plus, Trash2, Wand2 } from 'lucide-react';
-import type { EssayQuestionKey, ExamConfig, PGOption, PGQuestionKey } from '../types';
+import type {
+  EssayGradingMode,
+  EssayQuestionKey,
+  ExamConfig,
+  PGOption,
+  PGQuestionKey,
+} from '../types';
 import {
   computeMaxScore,
+  normalizeEssayGradingMode,
   parseBulkPGKeys,
+  parseKeywordsInput,
+  roundScore,
   updateEssayKeysCount,
 } from '../utils/scoring';
 
@@ -399,7 +408,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                 Kunci, Rubrik &amp; Bobot Essay ({config.essayQuestions.length})
               </h3>
               <p className="mt-0.5 text-xs text-slate-500">
-                OCR akan membaca tulisan jawaban siswa dan menilai sesuai rubrik serta bobot maksimal.
+                Pilih mode penilaian berdasarkan konsep AI, kata kunci wajib, atau kombinasi keduanya.
               </p>
             </div>
             <button
@@ -420,84 +429,155 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                 </p>
               </div>
             ) : (
-              config.essayQuestions.map((eq) => (
-                <div key={eq.number} className="py-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="font-mono text-xs font-semibold text-slate-900">
-                      Essay No. {eq.number}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <label
-                        htmlFor={`essay-weight-${eq.number}`}
-                        className="text-xs font-medium text-slate-600"
-                      >
-                        Bobot Maks:
-                      </label>
-                      <input
-                        id={`essay-weight-${eq.number}`}
-                        type="number"
-                        min={0}
-                        step="0.5"
-                        value={eq.weight}
-                        onChange={(e) =>
-                          handleUpdateEssay(eq.number, {
-                            weight: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
-                        className="w-20 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveEssay(eq.number)}
-                        aria-label={`Hapus soal Essay nomor ${eq.number}`}
-                        className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
+              config.essayQuestions.map((eq) => {
+                const mode = normalizeEssayGradingMode(eq.gradingMode);
+                const keywordList = eq.keywords ?? [];
+                const perKeywordWeight =
+                  keywordList.length > 0 ? roundScore(eq.weight / keywordList.length) : 0;
 
-                  <div className="mt-3 space-y-2.5">
-                    <div>
-                      <label
-                        htmlFor={`essay-prompt-${eq.number}`}
-                        className="block text-xs font-medium text-slate-700"
-                      >
-                        Pertanyaan / Topik Soal
-                      </label>
-                      <input
-                        id={`essay-prompt-${eq.number}`}
-                        type="text"
-                        value={eq.prompt}
-                        onChange={(e) =>
-                          handleUpdateEssay(eq.number, { prompt: e.target.value })
-                        }
-                        placeholder="Tuliskan pertanyaan atau topik soal essay..."
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
-                      />
+                return (
+                  <div key={eq.number} className="py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="font-mono text-xs font-semibold text-slate-900">
+                        Essay No. {eq.number}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor={`essay-weight-${eq.number}`}
+                          className="text-xs font-medium text-slate-600"
+                        >
+                          Bobot Maks:
+                        </label>
+                        <input
+                          id={`essay-weight-${eq.number}`}
+                          type="number"
+                          min={0}
+                          step="0.5"
+                          value={eq.weight}
+                          onChange={(e) =>
+                            handleUpdateEssay(eq.number, {
+                              weight: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-20 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveEssay(eq.number)}
+                          aria-label={`Hapus soal Essay nomor ${eq.number}`}
+                          className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
-                    <div>
-                      <label
-                        htmlFor={`essay-rubric-${eq.number}`}
-                        className="block text-xs font-medium text-slate-700"
+                    {/* Grading mode selector */}
+                    <div className="mt-3">
+                      <span className="block text-xs font-medium text-slate-700">
+                        Metode Penilaian AI Essay
+                      </span>
+                      <div
+                        role="group"
+                        aria-label={`Metode penilaian Essay nomor ${eq.number}`}
+                        className="mt-1 grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1"
                       >
-                        Kunci Jawaban &amp; Rubrik Poin Penilaian
-                      </label>
-                      <textarea
-                        id={`essay-rubric-${eq.number}`}
-                        rows={2}
-                        value={eq.rubric}
-                        onChange={(e) =>
-                          handleUpdateEssay(eq.number, { rubric: e.target.value })
-                        }
-                        placeholder="Tuliskan poin-poin jawaban benar beserta pembagian skornya..."
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
-                      />
+                        {(
+                          [
+                            { id: 'kombinasi', label: 'Kombinasi' },
+                            { id: 'konsep', label: 'Konsep AI' },
+                            { id: 'kata_kunci', label: 'Kata Kunci' },
+                          ] as Array<{ id: EssayGradingMode; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={mode === opt.id}
+                            onClick={() =>
+                              handleUpdateEssay(eq.number, { gradingMode: opt.id })
+                            }
+                            className={`rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                              mode === opt.id
+                                ? 'bg-white text-teal-800 shadow-xs font-semibold'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 space-y-2.5">
+                      <div>
+                        <label
+                          htmlFor={`essay-prompt-${eq.number}`}
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Pertanyaan / Topik Soal
+                        </label>
+                        <input
+                          id={`essay-prompt-${eq.number}`}
+                          type="text"
+                          value={eq.prompt}
+                          onChange={(e) =>
+                            handleUpdateEssay(eq.number, { prompt: e.target.value })
+                          }
+                          placeholder="Tuliskan pertanyaan atau topik soal essay..."
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor={`essay-keywords-${eq.number}`}
+                            className="block text-xs font-medium text-slate-700"
+                          >
+                            Kata Kunci Jawaban (pisahkan dengan koma)
+                          </label>
+                          {keywordList.length > 0 && (
+                            <span className="font-mono text-[11px] text-teal-700 tabular-nums">
+                              {keywordList.length} kata · ~{perKeywordWeight} poin/kata
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          id={`essay-keywords-${eq.number}`}
+                          type="text"
+                          value={keywordList.join(', ')}
+                          onChange={(e) =>
+                            handleUpdateEssay(eq.number, {
+                              keywords: parseKeywordsInput(e.target.value),
+                            })
+                          }
+                          placeholder="Contoh: klorofil, cahaya matahari, CO2, H2O, glukosa, oksigen"
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`essay-rubric-${eq.number}`}
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Kunci Konsep &amp; Rubrik Poin Penilaian
+                        </label>
+                        <textarea
+                          id={`essay-rubric-${eq.number}`}
+                          rows={2}
+                          value={eq.rubric}
+                          onChange={(e) =>
+                            handleUpdateEssay(eq.number, { rubric: e.target.value })
+                          }
+                          placeholder="Jelaskan konsep inti yang dinilai benar beserta pembagian skornya..."
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </section>

@@ -57,7 +57,7 @@
         },
         "essayQuestions": {
           "type": "array",
-          "description": "Bounded list of up to 30 essay rubric entries."
+          "description": "Bounded list of up to 30 essay rubric entries including gradingMode (konsep, kata_kunci, kombinasi) and optional keywords."
         },
         "spreadsheetId": {
           "type": "string",

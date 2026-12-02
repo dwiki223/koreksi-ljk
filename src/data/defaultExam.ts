@@ -24,6 +24,8 @@ export const DEFAULT_EXAM_CONFIG: ExamConfig = {
       prompt: 'Jelaskan proses fotosintesis pada tumbuhan hijau beserta reaktan dan hasilnya.',
       rubric:
         'Menyebutkan peran klorofil dan cahaya matahari (5 poin), reaktan CO2 dan H2O (7 poin), serta hasil berupa glukosa C6H12O6 dan oksigen O2 (8 poin).',
+      keywords: ['klorofil', 'cahaya matahari', 'CO2', 'H2O', 'glukosa', 'oksigen'],
+      gradingMode: 'kombinasi',
       weight: 20,
     },
     {
@@ -31,6 +33,8 @@ export const DEFAULT_EXAM_CONFIG: ExamConfig = {
       prompt: 'Jelaskan perbedaan perpindahan kalor secara konduksi, konveksi, dan radiasi disertai contoh.',
       rubric:
         'Menjelaskan konduksi melalui zat padat tanpa perpindahan partikel + contoh (7 poin), konveksi disertai aliran fluida + contoh (7 poin), radiasi tanpa medium perantara + contoh (6 poin).',
+      keywords: ['konduksi', 'konveksi', 'radiasi', 'zat padat', 'fluida', 'tanpa perantara'],
+      gradingMode: 'konsep',
       weight: 20,
     },
   ],

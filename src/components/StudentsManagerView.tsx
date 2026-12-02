@@ -318,7 +318,7 @@ export function StudentsManagerView({
               Seluruh Data Siswa ({students.length})
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Klik "Scan LJK" pada baris siswa untuk langsung memindai lembar jawabannya.
+              Diurutkan otomatis berdasarkan Kelas lalu Nama. Klik "Scan LJK" untuk langsung memindai lembar jawabannya.
             </p>
           </div>
           {students.length > 0 && (

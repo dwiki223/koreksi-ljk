@@ -1,5 +1,7 @@
 export type PGOption = 'A' | 'B' | 'C' | 'D' | 'E';
 
+export type EssayGradingMode = 'konsep' | 'kata_kunci' | 'kombinasi';
+
 export interface PGQuestionKey {
   number: number;
   answer: PGOption;
@@ -10,6 +12,8 @@ export interface EssayQuestionKey {
   number: number;
   prompt: string;
   rubric: string;
+  keywords?: string[];
+  gradingMode?: EssayGradingMode;
   weight: number;
 }
 
@@ -39,10 +43,15 @@ export interface EssayResultItem {
   score: number;
   maxWeight: number;
   feedback: string;
+  gradingMode?: EssayGradingMode;
+  matchedKeywords?: string[];
+  missingKeywords?: string[];
+  conceptScoreNote?: string;
 }
 
 export interface StudentScanResult {
   scannedAt: string;
+  modelUsed?: string;
   detectedSheetName?: string;
   detectedSheetNis?: string;
   imagePreviewDataUrl?: string;

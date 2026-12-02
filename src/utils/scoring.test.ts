@@ -8,8 +8,12 @@ import {
   parseBulkPGKeys,
   buildSpreadsheetHeaders,
   buildSpreadsheetRow,
+  sortStudentsByClass,
+  parseKeywordsInput,
+  evaluateEssayKeywords,
 } from './scoring';
 import { computeLjkPGColumns, matchSubjectBubble } from './ljkTemplateConfig';
+import { applyLjkPixelFilter, computeLjkCropRect } from './ljkImageFilter';
 import type { ExamConfig, StudentRecord } from '../types';
 
 const sampleConfig: ExamConfig = {
@@ -29,12 +33,15 @@ const sampleConfig: ExamConfig = {
       number: 1,
       prompt: 'Jelaskan proses fotosintesis pada tumbuhan.',
       rubric: 'Klorofil menyerap cahaya matahari mengubah CO2 dan H2O menjadi glukosa dan O2.',
+      keywords: ['klorofil', 'cahaya matahari', 'CO2', 'glukosa'],
+      gradingMode: 'kombinasi',
       weight: 35,
     },
     {
       number: 2,
       prompt: 'Sebutkan 3 perubahan wujud zat beserta contohnya.',
       rubric: 'Mencair (es jadi air), menguap (air mendidih), menyublim (kapur barus).',
+      gradingMode: 'konsep',
       weight: 35,
     },
   ],
@@ -71,6 +78,45 @@ test('mergeImportedStudents preserves existing graded results on append', () => 
   assert.equal(merged[0].name, 'Alya Putri');
   assert.equal(merged[0].status, 'graded');
   assert.equal(merged[1].nis, '1002');
+});
+
+test('sortStudentsByClass orders Roman and numeric classes then student name', () => {
+  const unsorted: StudentRecord[] = [
+    { id: '1', nis: '3', name: 'Zaki', className: 'IX-B', status: 'pending' },
+    { id: '2', nis: '1', name: 'Budi', className: 'VII-A', status: 'pending' },
+    { id: '3', nis: '2', name: 'Alya', className: 'IX-A', status: 'pending' },
+    { id: '4', nis: '4', name: 'Citra', className: 'IX-A', status: 'pending' },
+    { id: '5', nis: '5', name: 'Deni', className: 'VIII-B', status: 'pending' },
+  ];
+  const sorted = sortStudentsByClass(unsorted);
+  assert.deepEqual(
+    sorted.map((s) => `${s.className}:${s.name}`),
+    ['VII-A:Budi', 'VIII-B:Deni', 'IX-A:Alya', 'IX-A:Citra', 'IX-B:Zaki'],
+  );
+});
+
+test('parseKeywordsInput and evaluateEssayKeywords match keywords accurately', () => {
+  const kws = parseKeywordsInput('klorofil, cahaya matahari, CO2, H2O, glukosa');
+  assert.deepEqual(kws, ['klorofil', 'cahaya matahari', 'CO2', 'H2O', 'glukosa']);
+
+  const check = evaluateEssayKeywords(
+    'Tumbuhan memakai klorofil dan cahaya matahari untuk mengubah CO2 menjadi glukosa.',
+    kws,
+  );
+  assert.deepEqual(check.matched, ['klorofil', 'cahaya matahari', 'CO2', 'glukosa']);
+  assert.deepEqual(check.missing, ['H2O']);
+  assert.equal(check.ratio, 0.8);
+});
+
+test('computeLjkCropRect and applyLjkPixelFilter produce LJK-proportioned crops and contrast', () => {
+  const crop = computeLjkCropRect(1920, 1080, 1800 / 1260, 0.88);
+  assert.ok(crop.sw > crop.sh);
+  assert.ok(Math.abs(crop.sw / crop.sh - 1800 / 1260) < 0.02);
+
+  const px = new Uint8ClampedArray([210, 210, 210, 255, 40, 40, 40, 255]);
+  applyLjkPixelFilter(px, 'bw_high_contrast');
+  assert.equal(px[0], 255); // paper pixel whitened
+  assert.equal(px[4], 0);   // dark mark blackened
 });
 
 test('computeMaxScore sums PG and Essay weights accurately', () => {

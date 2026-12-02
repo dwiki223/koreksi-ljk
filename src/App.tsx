@@ -44,6 +44,7 @@ import {
   DEFAULT_LJK_TEMPLATE,
   type LjkTemplateSettings,
 } from './utils/ljkTemplateConfig';
+import { sortStudentsByClass } from './utils/scoring';
 
 const STORAGE_EXAM_KEY = 'ljkscan_exam_config_v1';
 const STORAGE_STUDENTS_KEY = 'ljkscan_students_v1';
@@ -82,12 +83,12 @@ function loadInitialStudents(): StudentRecord[] {
     const raw = localStorage.getItem(STORAGE_STUDENTS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as StudentRecord[];
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) return sortStudentsByClass(parsed);
     }
   } catch {
     // ignore corrupted storage
   }
-  return DEFAULT_STUDENTS;
+  return sortStudentsByClass(DEFAULT_STUDENTS);
 }
 
 function loadInitialSheetMeta(): GoogleSheetConnection | null {
@@ -368,9 +369,10 @@ export default function App() {
 
   const handleUpdateStudents = (next: StudentRecord[]) => {
     const prev = students;
-    setStudents(next);
+    const sortedNext = sortStudentsByClass(next);
+    setStudents(sortedNext);
     if (googleUser && firestoreReady) {
-      syncRosterChangesToFirestore(googleUser.uid, examConfig.id, prev, next).catch((err) => {
+      syncRosterChangesToFirestore(googleUser.uid, examConfig.id, prev, sortedNext).catch((err) => {
         setGlobalError(
           err instanceof Error ? err.message : 'Gagal menyinkronkan data siswa ke Firestore.',
         );

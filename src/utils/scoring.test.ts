@@ -249,6 +249,12 @@ test('extractReadableErrorMessage unwraps nested objects and never returns [obje
     extractReadableErrorMessage({ custom: 123 }, 'Fallback'),
     '{"custom":123}',
   );
+  const quotaMsg = extractReadableErrorMessage(
+    '{"error":{"code":429,"message":"You exceeded your current quota, GenerateRequestsPerDayPerProjectPerModel-FreeTier","status":"RESOURCE_EXHAUSTED"}}',
+    'Fallback',
+  );
+  assert.ok(quotaMsg.includes('Kuota gratis harian Gemini AI'));
+  assert.ok(quotaMsg.includes('Settings > Secrets'));
 });
 
 test('computeVisibleCoverCropRect scales full-camera LJK framing box cleanly', () => {

@@ -59,6 +59,13 @@ export function extractReadableErrorMessage(
         }
       }
     }
+    if (
+      trimmed.includes('RESOURCE_EXHAUSTED') ||
+      trimmed.includes('exceeded your current quota') ||
+      trimmed.includes('GenerateRequestsPerDay')
+    ) {
+      return 'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk menambah kuota, atau coba pindai kembali setelah kuota direset.';
+    }
     return trimmed;
   }
 

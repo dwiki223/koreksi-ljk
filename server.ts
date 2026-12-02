@@ -117,7 +117,49 @@ function formatServerErrorMessage(err: unknown, fallback: string): string {
   if (msg.toLowerCase().includes('unable to process input image')) {
     return 'Format atau ukuran foto LJK tidak dapat dibaca AI. Pastikan foto berformat JPG/PNG/WebP/PDF yang jelas dan tidak rusak.';
   }
+  if (
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('exceeded your current quota') ||
+    msg.includes('GenerateRequestsPerDay')
+  ) {
+    return 'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk menambah kuota, atau coba pindai kembali setelah kuota direset.';
+  }
   return msg;
+}
+
+const modelCooldownUntil = new Map<string, number>();
+let lastSeenApiKey = '';
+
+function syncApiKeyCooldownCache(apiKey: string): void {
+  if (apiKey !== lastSeenApiKey) {
+    lastSeenApiKey = apiKey;
+    modelCooldownUntil.clear();
+  }
+}
+
+function isModelInCooldown(model: string): boolean {
+  const until = modelCooldownUntil.get(model) ?? 0;
+  return Date.now() < until;
+}
+
+function isQuotaExhaustedError(rawMsg: string): boolean {
+  return (
+    rawMsg.includes('RESOURCE_EXHAUSTED') ||
+    rawMsg.includes('429') ||
+    rawMsg.includes('GenerateRequestsPerDay') ||
+    rawMsg.includes('exceeded your current quota')
+  );
+}
+
+function parseQuotaRetryMs(rawMsg: string): number {
+  const match = rawMsg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+  if (match && match[1]) {
+    const sec = Number(match[1]);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.min(30 * 60 * 1000, Math.max(60 * 1000, sec * 1000));
+    }
+  }
+  return 15 * 60 * 1000;
 }
 
 function evaluateKeywordsMatch(
@@ -162,6 +204,7 @@ function getGeminiClient(): GoogleGenAI {
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY belum dikonfigurasi pada server.');
   }
+  syncApiKeyCooldownCache(apiKey);
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -268,12 +311,21 @@ Kembalikan HANYA JSON sesuai schema:
     { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 15000 },
   ];
 
+  const availableGradingModels = gradingModels.filter((c) => !isModelInCooldown(c.model));
+  const activeGradingModels =
+    availableGradingModels.length > 0
+      ? availableGradingModels
+      : [gradingModels[gradingModels.length - 1]];
+
   let essayResponse;
   let essayModelUsed: string | undefined;
   let lastErr: unknown;
+  const skippedExhaustedModels = new Set<string>();
 
-  for (let i = 0; i < gradingModels.length; i++) {
-    const cand = gradingModels[i];
+  for (let i = 0; i < activeGradingModels.length; i++) {
+    const cand = activeGradingModels[i];
+    if (skippedExhaustedModels.has(cand.model)) continue;
+
     const t0 = Date.now();
     try {
       essayResponse = await Promise.race([
@@ -323,17 +375,20 @@ Kembalikan HANYA JSON sesuai schema:
     } catch (err: unknown) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `[ESSAY-AI] attempt=${i + 1} model=${cand.model} level=${cand.thinkingLevel} failed in ${Date.now() - t0}ms: ${msg}`,
-      );
+      if (isQuotaExhaustedError(msg)) {
+        skippedExhaustedModels.add(cand.model);
+        modelCooldownUntil.set(cand.model, Date.now() + parseQuotaRetryMs(msg));
+        console.log(`[ESSAY-AI] quota exceeded on ${cand.model}; trying fallback model`);
+        continue;
+      }
       const isTransient =
         msg.includes('503') ||
         msg.includes('UNAVAILABLE') ||
-        msg.includes('429') ||
         msg.includes('overloaded') ||
         msg.includes('ESSAY_TIMEOUT_');
-      if (!isTransient && i === gradingModels.length - 1) {
-        break;
+      if (!isTransient) {
+        console.warn(`[ESSAY-AI] model=${cand.model} failed: ${formatServerErrorMessage(err, 'Unknown error')}`);
+        if (i === activeGradingModels.length - 1) break;
       }
     }
   }
@@ -616,13 +671,24 @@ Kembalikan HANYA JSON sesuai schema.`;
       }
       requestParts.push({ text: promptText });
 
-      let response;
-      let ocrModelUsed = 'gemini-4-hydrogen';
-      let lastGenError: unknown;
-      const attemptLogs: string[] = [];
+      const availableOcrModels = modelCandidates.filter((c) => !isModelInCooldown(c.model));
+      const activeOcrModels =
+        availableOcrModels.length > 0
+          ? availableOcrModels
+          : [modelCandidates[modelCandidates.length - 1]];
 
-      for (let attempt = 0; attempt < modelCandidates.length; attempt++) {
-        const candidate = modelCandidates[attempt];
+      let response;
+      let ocrModelUsed = activeOcrModels[0]?.model || 'gemini-4-hydrogen';
+      let lastGenError: unknown;
+      let sawQuotaExhausted = false;
+      const attemptLogs: string[] = [];
+      const skippedExhaustedOcrModels = new Set<string>();
+
+      for (let attempt = 0; attempt < activeOcrModels.length; attempt++) {
+        const candidate = activeOcrModels[attempt];
+        if (skippedExhaustedOcrModels.has(candidate.model)) {
+          continue;
+        }
         const startedAt = Date.now();
         try {
           response = await Promise.race([
@@ -696,18 +762,43 @@ Kembalikan HANYA JSON sesuai schema.`;
           lastGenError = err;
           const rawMsg = err instanceof Error ? err.message : String(err);
           const elapsed = Date.now() - startedAt;
-          attemptLogs.push(`${candidate.model}(${elapsed}ms): ${rawMsg.slice(0, 160)}`);
-          console.warn(
-            `[OCR] attempt=${attempt + 1} model=${candidate.model} failed in ${elapsed}ms: ${rawMsg}`,
-          );
+          attemptLogs.push(`${candidate.model}(${elapsed}ms): ${formatServerErrorMessage(err, rawMsg).slice(0, 140)}`);
+
+          const isQuota = isQuotaExhaustedError(rawMsg);
+          if (isQuota) {
+            sawQuotaExhausted = true;
+            skippedExhaustedOcrModels.add(candidate.model);
+            modelCooldownUntil.set(candidate.model, Date.now() + parseQuotaRetryMs(rawMsg));
+          }
+
+          const hasAnotherDifferentModel = activeOcrModels
+            .slice(attempt + 1)
+            .some((next) => !skippedExhaustedOcrModels.has(next.model));
+
+          if (isQuota && hasAnotherDifferentModel) {
+            console.log(`[OCR] quota exceeded on ${candidate.model}; falling back to next model`);
+            continue;
+          }
+
           const isTransient =
             rawMsg.includes('503') ||
             rawMsg.includes('UNAVAILABLE') ||
-            rawMsg.includes('429') ||
             rawMsg.includes('overloaded') ||
             rawMsg.includes('OCR_TIMEOUT_');
-          const isLastAttempt = attempt === modelCandidates.length - 1;
-          if (!isTransient || isLastAttempt) {
+
+          const hasRemainingAttempt =
+            attempt < activeOcrModels.length - 1 &&
+            activeOcrModels.slice(attempt + 1).some((n) => !skippedExhaustedOcrModels.has(n.model));
+
+          if ((!isTransient && !isQuota) || !hasRemainingAttempt) {
+            if (isQuota || sawQuotaExhausted) {
+              res.status(429).json({
+                error:
+                  'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk kuota lebih besar, atau coba pindai lagi nanti setelah kuota direset.',
+                details: attemptLogs,
+              });
+              return;
+            }
             if (isTransient) {
               res.status(503).json({
                 error:
@@ -718,10 +809,20 @@ Kembalikan HANYA JSON sesuai schema.`;
             }
             throw err;
           }
+
+          console.log(`[OCR] retrying fallback after ${candidate.model} (${elapsed}ms)`);
           await new Promise((r) => setTimeout(r, 350));
         }
       }
       if (lastGenError || !response) {
+        if (sawQuotaExhausted) {
+          res.status(429).json({
+            error:
+              'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk kuota lebih besar, atau coba pindai lagi nanti setelah kuota direset.',
+            details: attemptLogs,
+          });
+          return;
+        }
         throw lastGenError ?? new Error('Gagal mendapatkan respon OCR.');
       }
 

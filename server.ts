@@ -381,7 +381,12 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
+  app.options('/api/*', (_req, res) => {
+    res.sendStatus(204);
+  });
+
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true });
   });
 
@@ -799,6 +804,10 @@ Kembalikan HANYA JSON sesuai schema.`;
       console.error('OCR grade error:', message);
       res.status(500).json({ error: message });
     }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
   });
 
   // Ensure JSON parse / payload-too-large / API errors always return JSON instead of HTML

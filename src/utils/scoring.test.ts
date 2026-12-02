@@ -14,6 +14,12 @@ import {
 } from './scoring';
 import { computeLjkPGColumns, matchSubjectBubble } from './ljkTemplateConfig';
 import { applyLjkPixelFilter, computeLjkCropRect } from './ljkImageFilter';
+import {
+  formatApiRecoveryError,
+  isAuthBridgeBody,
+  isAuthBridgeUrl,
+  parseNonJsonMarker,
+} from './apiRecovery';
 import type { ExamConfig, StudentRecord } from '../types';
 
 const sampleConfig: ExamConfig = {
@@ -189,4 +195,33 @@ test('matchSubjectBubble maps exam subject names to LJK subject list', () => {
   assert.equal(matchSubjectBubble('Matematika Wajib'), 'Matematika');
   assert.equal(matchSubjectBubble('Pendidikan Agama Islam'), 'Pendidikan Agama Islam');
 });
+
+test('apiRecovery parses non-JSON HTTP markers, detects auth bridge, and formats diagnostics', () => {
+  assert.deepEqual(parseNonJsonMarker('NON_JSON_HTTP_404::The page could not be found'), {
+    status: 404,
+    snippet: 'The page could not be found',
+  });
+  assert.equal(parseNonJsonMarker('Plain error'), null);
+
+  assert.equal(isAuthBridgeUrl('https://aistudio.google.com/applet-auth-bridge?token=1'), true);
+  assert.equal(isAuthBridgeUrl('/__cookie_check.html'), true);
+  assert.equal(isAuthBridgeBody('<html><script>location="/__cookie_check"</script></html>'), true);
+
+  const msg404Down = formatApiRecoveryError({
+    backendReachable: false,
+    status: 404,
+    snippet: 'The page could not be found',
+  });
+  assert.ok(msg404Down.includes('HTTP 404'));
+  assert.ok(msg404Down.includes('The page could not be found'));
+
+  const msgTransient = formatApiRecoveryError({
+    backendReachable: true,
+    status: 504,
+    snippet: 'Gateway timeout',
+  });
+  assert.ok(msgTransient.includes('HTTP 504'));
+  assert.ok(msgTransient.includes('Gateway timeout'));
+});
+
 

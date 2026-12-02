@@ -38,21 +38,131 @@ import {
   processLjkImageDataUrl,
   type LjkImageFilterId,
 } from '../utils/ljkImageFilter';
+import {
+  formatApiRecoveryError,
+  isAuthBridgeBody,
+  isAuthBridgeUrl,
+  parseNonJsonMarker,
+} from '../utils/apiRecovery';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LjkFormatModal } from './LjkFormatModal';
 
+const SESSION_REFRESH_MESSAGE =
+  'Sesi pratinjau aplikasi perlu disegarkan. Muat ulang (Refresh) halaman browser ini lalu klik Scan LJK kembali.';
+
 async function parseApiJson<T = Record<string, unknown>>(response: Response): Promise<T> {
   const rawText = await response.text();
+  if (response.redirected && isAuthBridgeUrl(response.url)) {
+    throw new Error(SESSION_REFRESH_MESSAGE);
+  }
   try {
     return JSON.parse(rawText) as T;
   } catch {
+    if (isAuthBridgeBody(rawText)) {
+      throw new Error(SESSION_REFRESH_MESSAGE);
+    }
     if (response.status === 413) {
       throw new Error(
         'Ukuran foto/berkas LJK terlalu besar untuk dikirim ke server. Terapkan filter LJK atau perkecil ukuran file.',
       );
     }
+    const snippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 100);
+    console.error('[LJKScan API] Non-JSON response:', {
+      url: response.url,
+      status: response.status,
+      snippet,
+    });
+    throw new Error(`NON_JSON_HTTP_${response.status || 0}::${snippet}`);
+  }
+}
+
+async function postApiJsonWithRecovery<T = Record<string, unknown>>(
+  url: string,
+  body: Record<string, unknown>,
+  buildCompactFallbackBody?: () => Promise<Record<string, unknown>>,
+): Promise<{ response: Response; payload: T }> {
+  const resolvedUrl =
+    typeof window !== 'undefined' ? new URL(url, window.location.origin).toString() : url;
+
+  const sendOnce = async (payloadBody: Record<string, unknown>) => {
+    const response = await fetch(resolvedUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: JSON.stringify(payloadBody),
+    });
+    const payload = await parseApiJson<T>(response);
+    return { response, payload };
+  };
+
+  try {
+    return await sendOnce(body);
+  } catch (firstErr: unknown) {
+    const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    const firstMarker = parseNonJsonMarker(errMsg);
+    if (!firstMarker) {
+      throw firstErr;
+    }
+
+    let latestStatus = firstMarker.status;
+    let latestSnippet = firstMarker.snippet;
+
+    // Probe /api/health to verify whether backend Express server is active at this origin
+    let backendReachable = false;
+    let healthAuthRedirect = false;
+    try {
+      const healthUrl =
+        typeof window !== 'undefined'
+          ? new URL('/api/health', window.location.origin).toString()
+          : '/api/health';
+      const healthRes = await fetch(healthUrl, {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      const healthText = await healthRes.text();
+      if (
+        (healthRes.redirected && isAuthBridgeUrl(healthRes.url)) ||
+        isAuthBridgeBody(healthText)
+      ) {
+        healthAuthRedirect = true;
+      } else if (healthRes.ok) {
+        const healthData = JSON.parse(healthText) as { ok?: boolean };
+        backendReachable = Boolean(healthData?.ok);
+      }
+    } catch {
+      backendReachable = false;
+    }
+
+    if (healthAuthRedirect) {
+      throw new Error(SESSION_REFRESH_MESSAGE);
+    }
+
+    if (backendReachable) {
+      // Backend is alive — retry after brief pause with compact full-sheet payload while keeping PG crop
+      await new Promise((r) => setTimeout(r, 650));
+      try {
+        const retryBody = buildCompactFallbackBody ? await buildCompactFallbackBody() : body;
+        return await sendOnce(retryBody);
+      } catch (retryErr: unknown) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        const retryMarker = parseNonJsonMarker(retryMsg);
+        if (!retryMarker) throw retryErr;
+        latestStatus = retryMarker.status || latestStatus;
+        latestSnippet = retryMarker.snippet || latestSnippet;
+      }
+    }
+
     throw new Error(
-      `Koneksi ke server AI sempat terputus atau waktu pemrosesan habis (HTTP ${response.status || 504}). Silakan klik tombol scan sekali lagi.`,
+      formatApiRecoveryError({
+        backendReachable,
+        status: latestStatus,
+        snippet: latestSnippet,
+      }),
     );
   }
 }
@@ -286,23 +396,19 @@ export function ScannerWorkspace({
           ? null
           : await extractLjkPgCropDataUrl(stagedImageUrl);
 
-      const response = await fetch('/api/ocr/grade', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: stagedImageUrl,
-          pgCropBase64: pgCropBase64 || undefined,
-          mimeType: stagedMimeType,
-          pgOptionsCount: examConfig.pgOptionsCount,
-          studentName: student.name,
-          studentNis: student.nis,
-          deferEssayAI: examConfig.essayQuestions.length > 0,
-          pgQuestions: examConfig.pgQuestions,
-          essayQuestions: examConfig.essayQuestions,
-        }),
-      });
+      const baseBody = {
+        imageBase64: stagedImageUrl,
+        pgCropBase64: pgCropBase64 || undefined,
+        mimeType: stagedMimeType,
+        pgOptionsCount: examConfig.pgOptionsCount,
+        studentName: student.name,
+        studentNis: student.nis,
+        deferEssayAI: examConfig.essayQuestions.length > 0,
+        pgQuestions: examConfig.pgQuestions,
+        essayQuestions: examConfig.essayQuestions,
+      };
 
-      const payload = await parseApiJson<{
+      const { response, payload } = await postApiJsonWithRecovery<{
         error?: string;
         scannedAt?: string;
         modelUsed?: string;
@@ -314,7 +420,28 @@ export function ScannerWorkspace({
         essayScore?: number;
         totalScore?: number;
         maxTotalScore?: number;
-      }>(response);
+      }>(
+        '/api/ocr/grade',
+        baseBody,
+        async () => {
+          const compactImg =
+            stagedMimeType === 'application/pdf'
+              ? stagedImageUrl
+              : await processLjkImageDataUrl(stagedImageUrl, {
+                  filterId: 'original',
+                  cropToLjkFrame: false,
+                  rotationDeg: 0,
+                  maxEdge: 1500,
+                  jpegQuality: 0.85,
+                });
+          return {
+            ...baseBody,
+            imageBase64: compactImg,
+            pgCropBase64: pgCropBase64 || undefined,
+            mimeType: stagedMimeType === 'application/pdf' ? 'application/pdf' : 'image/jpeg',
+          };
+        },
+      );
 
       if (!response.ok) {
         throw new Error(payload?.error || `OCR gagal (HTTP ${response.status})`);
@@ -353,24 +480,20 @@ export function ScannerWorkspace({
         // Save OCR result immediately, then run deep AI conceptual Essay grading in a fast second call
         setScanStageText('Menilai Essay AI...');
         try {
-          const essayRes = await fetch('/api/essay/grade', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+          const { response: essayRes, payload: essayPayload } =
+            await postApiJsonWithRecovery<{
+              error?: string;
+              essayResults?: StudentScanResult['essayResults'];
+              essayScore?: number;
+              essayModelUsed?: string;
+            }>('/api/essay/grade', {
               studentName: payload.detectedSheetName || student.name,
               essayQuestions: examConfig.essayQuestions,
               essayAnswers: finalEssayResults.map((er) => ({
                 number: er.number,
                 transcribedText: er.transcribedText,
               })),
-            }),
-          });
-          const essayPayload = await parseApiJson<{
-            error?: string;
-            essayResults?: StudentScanResult['essayResults'];
-            essayScore?: number;
-            essayModelUsed?: string;
-          }>(essayRes);
+            });
 
           if (essayRes.ok && Array.isArray(essayPayload.essayResults)) {
             finalEssayResults = essayPayload.essayResults;
@@ -487,23 +610,18 @@ export function ScannerWorkspace({
     setSyncNotice(null);
     setIsRegradingEssay(true);
     try {
-      const response = await fetch('/api/essay/grade', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          studentName: student.name,
-          essayQuestions: examConfig.essayQuestions,
-          essayAnswers: student.result.essayResults.map((er) => ({
-            number: er.number,
-            transcribedText: er.transcribedText,
-          })),
-        }),
-      });
-      const payload = await parseApiJson<{
+      const { response, payload } = await postApiJsonWithRecovery<{
         error?: string;
         essayResults?: StudentScanResult['essayResults'];
         essayModelUsed?: string;
-      }>(response);
+      }>('/api/essay/grade', {
+        studentName: student.name,
+        essayQuestions: examConfig.essayQuestions,
+        essayAnswers: student.result.essayResults.map((er) => ({
+          number: er.number,
+          transcribedText: er.transcribedText,
+        })),
+      });
       if (!response.ok) {
         throw new Error(payload?.error || `Penilaian AI gagal (HTTP ${response.status})`);
       }

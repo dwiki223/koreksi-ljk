@@ -324,10 +324,19 @@ export function ScannerWorkspace({
           ? null
           : await extractLjkPgCropDataUrl(stagedImageUrl);
 
+      const uploadImage = stagedMimeType === 'application/pdf'
+        ? stagedImageUrl
+        : await processLjkImageDataUrl(stagedImageUrl, {
+            filterId: 'original',
+            cropToLjkFrame: false,
+            rotationDeg: 0,
+            maxEdge: 1800,
+            jpegQuality: 0.85,
+          });
       const baseBody = {
-        imageBase64: stagedImageUrl,
+        imageBase64: uploadImage,
         pgCropBase64: pgCropBase64 || undefined,
-        mimeType: stagedMimeType,
+        mimeType: stagedMimeType === 'application/pdf' ? 'application/pdf' : 'image/jpeg',
         pgOptionsCount: examConfig.pgOptionsCount,
         studentName: student.name,
         studentNis: student.nis,
@@ -335,6 +344,13 @@ export function ScannerWorkspace({
         pgQuestions: examConfig.pgQuestions,
         essayQuestions: examConfig.essayQuestions,
       };
+
+      if (new Blob([JSON.stringify(baseBody)]).size > 4_000_000) {
+        baseBody.pgCropBase64 = undefined;
+      }
+      if (new Blob([JSON.stringify(baseBody)]).size > 4_000_000) {
+        throw new Error('File terlalu besar untuk dipindai. Gunakan foto atau PDF yang lebih kecil, lalu coba lagi.');
+      }
 
       const { response, payload } = await postApiJsonWithRecovery<{
         error?: string;
@@ -428,15 +444,16 @@ export function ScannerWorkspace({
               })),
             });
 
-          if (essayRes.ok && Array.isArray(essayPayload.essayResults)) {
-            finalEssayResults = essayPayload.essayResults;
-            finalEssayScore = Number(essayPayload.essayScore) || finalEssayScore;
-            if (essayPayload.essayModelUsed) {
-              finalModelUsed = `${ocrOnlyResult.modelUsed || 'OCR'} + ${essayPayload.essayModelUsed}`;
-            }
+          if (!essayRes.ok || !Array.isArray(essayPayload.essayResults)) {
+            throw new Error(extractReadableErrorMessage(essayPayload.error, 'Penilaian esai AI gagal.'));
           }
-        } catch {
-          // Keep initial OCR + keyword result cleanly if essay AI step experiences transient interruption
+          finalEssayResults = essayPayload.essayResults;
+          finalEssayScore = Number(essayPayload.essayScore) || 0;
+          if (essayPayload.essayModelUsed) {
+            finalModelUsed = `${ocrOnlyResult.modelUsed || 'OCR'} + ${essayPayload.essayModelUsed}`;
+          }
+        } catch (error) {
+          throw new Error(extractReadableErrorMessage(error, 'Penilaian esai AI gagal. Silakan coba lagi.'));
         }
 
         const gradedResult = recalculateStudentResult(

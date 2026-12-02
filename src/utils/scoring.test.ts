@@ -333,8 +333,12 @@ test('extractReadableErrorMessage unwraps nested objects and never returns [obje
     '{"error":{"code":429,"message":"You exceeded your current quota, GenerateRequestsPerDayPerProjectPerModel-FreeTier","status":"RESOURCE_EXHAUSTED"}}',
     'Fallback',
   );
-  assert.ok(quotaMsg.includes('Kuota gratis harian Gemini AI'));
-  assert.ok(quotaMsg.includes('Settings > Secrets'));
+  assert.ok(quotaMsg.includes('batas penggunaan'));
+  assert.ok(quotaMsg.includes('AI Gateway'));
+  assert.ok(
+    extractReadableErrorMessage('Unauthenticated request to AI Gateway', 'Fallback')
+      .includes('Otorisasi AI Gateway belum tersedia'),
+  );
 });
 
 test('computeVisibleCoverCropRect scales full-camera LJK framing box cleanly', () => {

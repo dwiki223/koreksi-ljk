@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
+import { GatewayAI } from './gateway-ai';
 
 dotenv.config();
 
@@ -122,7 +123,7 @@ function formatServerErrorMessage(err: unknown, fallback: string): string {
     msg.includes('exceeded your current quota') ||
     msg.includes('GenerateRequestsPerDay')
   ) {
-    return 'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk menambah kuota, atau coba pindai kembali setelah kuota direset.';
+    return 'Layanan AI mencapai batas penggunaan. Coba kembali nanti atau periksa penggunaan AI Gateway di Vercel.';
   }
   return msg;
 }
@@ -199,24 +200,12 @@ function evaluateKeywordsMatch(
   };
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY belum dikonfigurasi pada server.');
-  }
-  syncApiKeyCooldownCache(apiKey);
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+function getGeminiClient(): GatewayAI {
+  return new GatewayAI();
 }
 
 async function evaluateEssaysWithDeepAI(
-  ai: GoogleGenAI,
+  ai: GatewayAI,
   essayQuestions: EssayQuestionInput[],
   transcribedMap: Map<number, string>,
   studentName?: string,
@@ -406,17 +395,17 @@ Kembalikan HANYA JSON sesuai schema:
   };
   const evalMap = new Map<number, EvalItem>();
 
-  if (essayResponse && !lastErr) {
-    try {
-      const parsed = JSON.parse((essayResponse.text ?? '{}').trim()) as {
-        evaluations?: EvalItem[];
-      };
-      for (const ev of parsed.evaluations ?? []) {
-        evalMap.set(Number(ev.number), ev);
-      }
-    } catch {
-      // fall through cleanly to deterministic keyword fallback if JSON parse fails
-    }
+  if (!essayResponse || lastErr) {
+    throw new Error('Penilaian esai AI tidak tersedia. Silakan coba lagi.');
+  }
+  const parsed = JSON.parse((essayResponse.text ?? '{}').trim()) as {
+    evaluations?: EvalItem[];
+  };
+  for (const ev of parsed.evaluations ?? []) {
+    evalMap.set(Number(ev.number), ev);
+  }
+  if (nonEmptyEntries.some(({ eq }) => !evalMap.has(eq.number))) {
+    throw new Error('Penilaian esai belum lengkap. Silakan coba lagi.');
   }
 
   const results = questionEntries.map(({ eq, text, mode, keywords, kwCheck }) => {
@@ -482,7 +471,7 @@ Kembalikan HANYA JSON sesuai schema:
   return { results, essayModelUsed };
 }
 
-async function startServer() {
+export function createApp() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
@@ -801,7 +790,7 @@ Kembalikan HANYA JSON sesuai schema.`;
             if (isQuota || sawQuotaExhausted) {
               res.status(429).json({
                 error:
-                  'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk kuota lebih besar, atau coba pindai lagi nanti setelah kuota direset.',
+                  'Layanan AI mencapai batas penggunaan. Coba kembali nanti atau periksa penggunaan AI Gateway di Vercel.',
                 details: attemptLogs,
               });
               return;
@@ -825,7 +814,7 @@ Kembalikan HANYA JSON sesuai schema.`;
         if (sawQuotaExhausted) {
           res.status(429).json({
             error:
-              'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk kuota lebih besar, atau coba pindai lagi nanti setelah kuota direset.',
+              'Layanan AI mencapai batas penggunaan. Coba kembali nanti atau periksa penggunaan AI Gateway di Vercel.',
             details: attemptLogs,
           });
           return;
@@ -988,6 +977,11 @@ Kembalikan HANYA JSON sesuai schema.`;
     },
   );
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApp();
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
@@ -1014,7 +1008,9 @@ Kembalikan HANYA JSON sesuai schema.`;
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

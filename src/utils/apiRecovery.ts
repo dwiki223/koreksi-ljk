@@ -120,12 +120,15 @@ export function extractReadableErrorMessage(
         }
       }
     }
+    if (trimmed.includes('Unauthenticated request to AI Gateway')) {
+      return 'Otorisasi AI Gateway belum tersedia pada lingkungan ini. Coba pada deployment Vercel yang terhubung, atau hubungi dukungan jika masalah berlanjut.';
+    }
     if (
       trimmed.includes('RESOURCE_EXHAUSTED') ||
       trimmed.includes('exceeded your current quota') ||
       trimmed.includes('GenerateRequestsPerDay')
     ) {
-      return 'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk menambah kuota, atau coba pindai kembali setelah kuota direset.';
+      return 'Layanan AI mencapai batas penggunaan. Coba kembali nanti atau periksa penggunaan AI Gateway di Vercel.';
     }
     if (isPageNotFoundBody(trimmed)) {
       return formatApiRecoveryError({
@@ -184,7 +187,7 @@ export function formatApiRecoveryError(params: {
   const quotedSnippet = cleanSnippet ? `: "${cleanSnippet}"` : '';
 
   if (!backendReachable && (status === 404 || status === 0)) {
-    return 'Server pemindai OCR tidak merespons pada sesi pratinjau ini (HTTP 404). Klik tombol "Muat Ulang Halaman" atau muat ulang pratinjau AI Studio, dan pastikan Anda membuka halaman Pratinjau aktif (bukan tautan Shared yang belum dipublikasikan).';
+    return 'Server pemindai OCR tidak ditemukan (HTTP 404). Pastikan aplikasi telah diterbitkan dengan endpoint API terbaru, lalu muat ulang halaman.';
   }
 
   return `Koneksi ke server AI sempat terputus atau waktu pemrosesan habis (HTTP ${status || 504}${quotedSnippet}). Muat ulang (Refresh) halaman lalu klik tombol scan sekali lagi.`;

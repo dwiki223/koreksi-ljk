@@ -33,12 +33,29 @@ import {
 import { generateLjkSheetImage } from '../utils/ljkSampleGenerator';
 import type { LjkTemplateSettings } from '../utils/ljkTemplateConfig';
 import {
+  extractLjkPgCropDataUrl,
   LJK_FILTER_PRESETS,
   processLjkImageDataUrl,
   type LjkImageFilterId,
 } from '../utils/ljkImageFilter';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LjkFormatModal } from './LjkFormatModal';
+
+async function parseApiJson<T = Record<string, unknown>>(response: Response): Promise<T> {
+  const rawText = await response.text();
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    if (response.status === 413) {
+      throw new Error(
+        'Ukuran foto/berkas LJK terlalu besar untuk dikirim ke server. Terapkan filter LJK atau perkecil ukuran file.',
+      );
+    }
+    throw new Error(
+      `Koneksi ke server AI sempat terputus atau waktu pemrosesan habis (HTTP ${response.status || 504}). Silakan klik tombol scan sekali lagi.`,
+    );
+  }
+}
 
 interface ScannerWorkspaceProps {
   student: StudentRecord | null;
@@ -86,6 +103,7 @@ export function ScannerWorkspace({
   const [isRegradingEssay, setIsRegradingEssay] = useState(false);
 
   const [isScanning, setIsScanning] = useState(false);
+  const [scanStageText, setScanStageText] = useState('Memindai OCR...');
   const [scanError, setScanError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [confirmSheetWriteOpen, setConfirmSheetWriteOpen] = useState(false);
@@ -260,42 +278,125 @@ export function ScannerWorkspace({
     setScanError(null);
     setSyncNotice(null);
     setIsScanning(true);
+    setScanStageText('Memindai OCR...');
 
     try {
+      const pgCropBase64 =
+        stagedMimeType === 'application/pdf'
+          ? null
+          : await extractLjkPgCropDataUrl(stagedImageUrl);
+
       const response = await fetch('/api/ocr/grade', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           imageBase64: stagedImageUrl,
+          pgCropBase64: pgCropBase64 || undefined,
           mimeType: stagedMimeType,
           pgOptionsCount: examConfig.pgOptionsCount,
           studentName: student.name,
           studentNis: student.nis,
+          deferEssayAI: examConfig.essayQuestions.length > 0,
           pgQuestions: examConfig.pgQuestions,
           essayQuestions: examConfig.essayQuestions,
         }),
       });
 
-      const payload = await response.json();
+      const payload = await parseApiJson<{
+        error?: string;
+        scannedAt?: string;
+        modelUsed?: string;
+        detectedSheetName?: string;
+        detectedSheetNis?: string;
+        pgResults?: StudentScanResult['pgResults'];
+        essayResults?: StudentScanResult['essayResults'];
+        pgScore?: number;
+        essayScore?: number;
+        totalScore?: number;
+        maxTotalScore?: number;
+      }>(response);
+
       if (!response.ok) {
         throw new Error(payload?.error || `OCR gagal (HTTP ${response.status})`);
       }
 
-      const fullResult: StudentScanResult = {
+      let finalEssayResults = payload.essayResults || [];
+      let finalEssayScore = Number(payload.essayScore) || 0;
+      let finalModelUsed = payload.modelUsed;
+
+      const hasNonEmptyEssay =
+        examConfig.essayQuestions.length > 0 &&
+        finalEssayResults.some(
+          (er) =>
+            er.transcribedText &&
+            er.transcribedText !== '(Tidak terbaca / kosong)' &&
+            er.transcribedText.trim().length > 0,
+        );
+
+      const ocrOnlyResult: StudentScanResult = {
         scannedAt: payload.scannedAt || new Date().toISOString(),
-        modelUsed: payload.modelUsed,
+        modelUsed: finalModelUsed,
         detectedSheetName: payload.detectedSheetName || '',
         detectedSheetNis: payload.detectedSheetNis || '',
         imagePreviewDataUrl: stagedMimeType === 'application/pdf' ? undefined : stagedImageUrl,
         pgResults: payload.pgResults || [],
-        essayResults: payload.essayResults || [],
+        essayResults: finalEssayResults,
         pgScore: Number(payload.pgScore) || 0,
-        essayScore: Number(payload.essayScore) || 0,
+        essayScore: finalEssayScore,
         totalScore: Number(payload.totalScore) || 0,
         maxTotalScore: Number(payload.maxTotalScore) || totalMax,
       };
 
-      await onSaveStudentResult(student.id, fullResult);
+      if (!hasNonEmptyEssay) {
+        await onSaveStudentResult(student.id, ocrOnlyResult);
+      } else {
+        // Save OCR result immediately, then run deep AI conceptual Essay grading in a fast second call
+        setScanStageText('Menilai Essay AI...');
+        try {
+          const essayRes = await fetch('/api/essay/grade', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              studentName: payload.detectedSheetName || student.name,
+              essayQuestions: examConfig.essayQuestions,
+              essayAnswers: finalEssayResults.map((er) => ({
+                number: er.number,
+                transcribedText: er.transcribedText,
+              })),
+            }),
+          });
+          const essayPayload = await parseApiJson<{
+            error?: string;
+            essayResults?: StudentScanResult['essayResults'];
+            essayScore?: number;
+            essayModelUsed?: string;
+          }>(essayRes);
+
+          if (essayRes.ok && Array.isArray(essayPayload.essayResults)) {
+            finalEssayResults = essayPayload.essayResults;
+            finalEssayScore = Number(essayPayload.essayScore) || finalEssayScore;
+            if (essayPayload.essayModelUsed) {
+              finalModelUsed = `${ocrOnlyResult.modelUsed || 'OCR'} + ${essayPayload.essayModelUsed}`;
+            }
+          }
+        } catch {
+          // Keep initial OCR + keyword result cleanly if essay AI step experiences transient interruption
+        }
+
+        const gradedResult = recalculateStudentResult(
+          ocrOnlyResult.pgResults,
+          finalEssayResults,
+          ocrOnlyResult.scannedAt,
+          {
+            modelUsed: finalModelUsed,
+            imagePreviewDataUrl: ocrOnlyResult.imagePreviewDataUrl,
+            detectedSheetName: ocrOnlyResult.detectedSheetName,
+            detectedSheetNis: ocrOnlyResult.detectedSheetNis,
+          },
+        );
+        await onSaveStudentResult(student.id, gradedResult);
+      }
+
       setSyncNotice(
         sheetConnection?.autoSync && hasGoogleToken
           ? `Hasil koreksi ${student.name} selesai dan langsung terekam ke Google Sheets.`
@@ -307,6 +408,7 @@ export function ScannerWorkspace({
       );
     } finally {
       setIsScanning(false);
+      setScanStageText('Memindai OCR...');
     }
   };
 
@@ -397,7 +499,11 @@ export function ScannerWorkspace({
           })),
         }),
       });
-      const payload = await response.json();
+      const payload = await parseApiJson<{
+        error?: string;
+        essayResults?: StudentScanResult['essayResults'];
+        essayModelUsed?: string;
+      }>(response);
       if (!response.ok) {
         throw new Error(payload?.error || `Penilaian AI gagal (HTTP ${response.status})`);
       }
@@ -600,7 +706,7 @@ export function ScannerWorkspace({
               {isScanning ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Memindai OCR...
+                  {scanStageText}
                 </>
               ) : (
                 <>

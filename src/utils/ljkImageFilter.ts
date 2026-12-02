@@ -110,36 +110,40 @@ export function applyLjkPixelFilter(
 
   if (filterId === 'ljk_scan') {
     for (let i = 0; i < rgba.length; i += 4) {
-      // Lift white point cleanly while deepening dark graphite/pen ink
       const r = rgba[i];
       const g = rgba[i + 1];
       const b = rgba[i + 2];
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const isGreenFormInk = g > r + 10 && g > b + 6;
 
-      const scaleChannel = (val: number) => {
-        const stretched = ((val - 28) * 255) / (224 - 28);
-        return clampByte(stretched);
-      };
-
-      let nr = scaleChannel(r);
-      let ng = scaleChannel(g);
-      let nb = scaleChannel(b);
-
-      // Push near-white paper pixels gently toward pure white to erase shadows
+      // Push near-white paper pixels / faint watermarks cleanly toward white
       if (lum > 188) {
-        nr = clampByte(nr + (255 - nr) * 0.45);
-        ng = clampByte(ng + (255 - ng) * 0.45);
-        nb = clampByte(nb + (255 - nb) * 0.45);
-      } else if (lum < 95) {
-        // Deepen dark ink/bubbles
-        nr = clampByte(nr * 0.72);
-        ng = clampByte(ng * 0.72);
-        nb = clampByte(nb * 0.72);
+        rgba[i] = clampByte(r + (255 - r) * 0.6);
+        rgba[i + 1] = clampByte(g + (255 - g) * 0.6);
+        rgba[i + 2] = clampByte(b + (255 - b) * 0.6);
+        continue;
       }
 
-      rgba[i] = nr;
-      rgba[i + 1] = ng;
-      rgba[i + 2] = nb;
+      // Keep printed green LJK borders/unfilled letters crisp green without turning them black
+      if (isGreenFormInk) {
+        rgba[i] = clampByte(r + 14);
+        rgba[i + 1] = clampByte(g + 10);
+        rgba[i + 2] = clampByte(b + 12);
+        continue;
+      }
+
+      // Darken student pencil/pen marks (dark neutral graphite or blue/black ink)
+      if (lum < 140) {
+        const stretch = clampByte(((lum - 32) * 255) / (215 - 32));
+        const factor = lum < 95 ? 0.55 : 0.78;
+        rgba[i] = clampByte(Math.min(r, stretch) * factor);
+        rgba[i + 1] = clampByte(Math.min(g, stretch) * factor);
+        rgba[i + 2] = clampByte(Math.min(b, stretch) * factor);
+      } else {
+        rgba[i] = clampByte(((r - 20) * 255) / (230 - 20));
+        rgba[i + 1] = clampByte(((g - 20) * 255) / (230 - 20));
+        rgba[i + 2] = clampByte(((b - 20) * 255) / (230 - 20));
+      }
     }
     return rgba;
   }
@@ -226,5 +230,57 @@ export async function processLjkImageDataUrl(
     };
     img.onerror = () => resolve(rawDataUrl);
     img.src = rawDataUrl;
+  });
+}
+
+/**
+ * Generates an enlarged, high-resolution JPEG crop of the Multiple Choice (PG)
+ * quadrant on 2-half landscape LJK sheets so Vision OCR reads every bubble clearly.
+ * Returns null if the image is not a landscape 2-half sheet.
+ */
+export async function extractLjkPgCropDataUrl(
+  imageDataUrl: string,
+): Promise<string | null> {
+  if (typeof document === 'undefined' || !imageDataUrl.startsWith('data:image/')) {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.width || 0;
+      const h = img.height || 0;
+      // Only extract left-half PG quadrant when sheet is clearly landscape (e.g. 2-half LJK)
+      if (w < 400 || h < 250 || w < h * 1.15) {
+        resolve(null);
+        return;
+      }
+
+      // Cover left half from ~36% down to ~96% vertically (includes section header + all 4 PG columns)
+      const sx = Math.round(w * 0.01);
+      const sy = Math.round(h * 0.36);
+      const sw = Math.round(w * 0.52);
+      const sh = Math.round(h * 0.60);
+
+      const targetW = Math.min(1400, Math.max(1000, Math.round(sw * 1.5)));
+      const targetH = Math.round((sh / sw) * targetW);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(null);
+        return;
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+
+      resolve(canvas.toDataURL('image/jpeg', 0.9));
+    };
+    img.onerror = () => resolve(null);
+    img.src = imageDataUrl;
   });
 }

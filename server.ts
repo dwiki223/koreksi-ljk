@@ -32,10 +32,12 @@ interface EssayQuestionInput {
 
 interface GradeRequestBody {
   imageBase64: string;
+  pgCropBase64?: string;
   mimeType: string;
   pgOptionsCount?: number;
   studentName?: string;
   studentNis?: string;
+  deferEssayAI?: boolean;
   pgQuestions?: PGQuestionInput[];
   essayQuestions?: EssayQuestionInput[];
 }
@@ -213,10 +215,10 @@ Kembalikan HANYA JSON sesuai schema:
     thinkingLevel: ThinkingLevel;
     timeoutMs: number;
   }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.XHIGH, timeoutMs: 32000 },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 26000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 24000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 20000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.XHIGH, timeoutMs: 22000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 18000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 15000 },
   ];
 
   let essayResponse;
@@ -436,7 +438,7 @@ async function startServer() {
         return;
       }
 
-      const { imageBase64, mimeType, studentName, studentNis } = body;
+      const { imageBase64, pgCropBase64, mimeType, studentName, studentNis, deferEssayAI } = body;
       if (typeof imageBase64 !== 'string' || imageBase64.length < 32) {
         res.status(400).json({ error: 'Gambar LJK tidak ditemukan atau tidak valid.' });
         return;
@@ -477,30 +479,49 @@ async function startServer() {
       const cleanBase64 = imageBase64.includes(',')
         ? imageBase64.split(',')[1]
         : imageBase64;
+      const cleanPgCropBase64 =
+        typeof pgCropBase64 === 'string' && pgCropBase64.length > 64
+          ? pgCropBase64.includes(',')
+            ? pgCropBase64.split(',')[1]
+            : pgCropBase64
+          : null;
 
       const ai = getGeminiClient();
 
+      const maxOptLetter = pgOptionsCount === 4 ? 'D' : 'E';
       const pgInstructions = pgQuestions.length
-        ? `Pilihan Ganda (PG) sebanyak ${pgQuestions.length} soal (nomor ${pgQuestions
+        ? `Pilihan Ganda (PG) pada bagian "A. JAWABAN SOAL PILIHAN GANDA" untuk nomor: ${pgQuestions
             .map((q) => q.number)
-            .join(', ')}), pilihan A sampai ${pgOptionsCount === 4 ? 'D' : 'E'} (pada lembar LJK tercetak dalam 4 kolom vertikal berlabel huruf kecil a–${pgOptionsCount === 4 ? 'd' : 'e'}, misal kolom 1: 1–13, kolom 2: 14–26, kolom 3: 27–39, kolom 4: 40–50). Deteksi bulatan yang dihitamkan/diisi penuh pada setiap nomor (abaikan bulatan yang dicoret/dihapus jika ada bulatan lain yang lebih gelap sebagai koreksi). Konversi huruf ke huruf kapital (A–${pgOptionsCount === 4 ? 'D' : 'E'}). Jika kosong atau ragu ganda, isi "" dan confidence "low".`
+            .join(', ')}.
+Aturan pembacaan bulatan PG yang SANGAT PENTING:
+- ABAIKAN bulatan kecil pada "Contoh:" di dalam kotak PETUNJUK UMUM.
+- Pada LJK format 4 kolom (kolom 1 biasanya 1–13, kolom 2: 14–26, kolom 3: 27–39, kolom 4: 40–50), baca baris demi baris dengan teliti sesuai nomor urutnya.
+- Setiap nomor soal memiliki tepat ${pgOptionsCount} bulatan dari KIRI ke KANAN: posisi ke-1 = A (a), posisi ke-2 = B (b), posisi ke-3 = C (c), posisi ke-4 = D (d)${pgOptionsCount === 5 ? ', posisi ke-5 = E (e)' : ''}.
+- Bulatan yang dipilih siswa terisi/dihitamkan/dicontreng gelap sehingga huruf di dalamnya tertutup atau gelap, sedangkan bulatan lain tetap kosong terang dengan garis luar hijau/abu dan huruf kecil terlihat jelas.
+- Hitung posisi bulatan gelap dari kiri (filledBubbleIndex = 1..${pgOptionsCount}, atau 0 jika benar-benar kosong) lalu tentukan huruf kapitalnya ("A"–"${maxOptLetter}").`
         : 'Tidak ada soal Pilihan Ganda.';
 
       const essayOcrInstructions = essayQuestions.length
         ? `Soal Essay sebanyak ${essayQuestions.length} nomor (nomor ${essayQuestions
             .map((e) => e.number)
-            .join(', ')}), tertulis pada bagian "B. JAWABAN SOAL ESSAY" (kiri bawah dan area bergaris sisi kanan lembar LJK). Transkripsikan seluruh teks tulisan tangan/jawaban siswa per nomor sepersis mungkin dalam Bahasa Indonesia tanpa mengarang.`
+            .join(', ')}), tertulis pada bagian "B. JAWABAN SOAL ESSAY" (sisi kiri bawah dan area bergaris sisi kanan lembar LJK). Transkripsikan seluruh teks tulisan tangan/jawaban siswa per nomor sepersis mungkin dalam Bahasa Indonesia tanpa mengarang.`
         : 'Tidak ada soal Essay.';
 
-      const promptText = `Anda adalah sistem OCR presisi tinggi untuk Lembar Jawaban Komputer (LJK) format 2 sisi lanskap (bagian kiri: kop sekolah, Nomor Peserta bulatan 0-9, Mata Pelajaran, Nama huruf cetak, Kelas/Tanggal, serta Bagian A Pilihan Ganda 4 kolom; bagian kiri-bawah & kanan: Bagian B Jawaban Soal Essay bergaris).
-Referensi siswa yang dipilih di aplikasi: ${studentName || '-'} (NIS: ${studentNis || '-'}).
+      const dualImageNote = cleanPgCropBase64
+        ? 'Anda diberikan 2 gambar: Gambar 1 adalah lembar LJK utuh; Gambar 2 adalah PERBESARAN detail bagian Pilihan Ganda (A. JAWABAN SOAL PILIHAN GANDA). Gunakan Gambar 2 yang beresolusi lebih besar untuk memverifikasi setiap bulatan PG dengan akurasi maksimal, dan Gambar 1 untuk Nama, NIS, serta jawaban Essay.'
+        : 'Anda diberikan 1 gambar/PDF lembar LJK utuh.';
+
+      const promptText = `Anda adalah mesin OMR (Optical Mark Recognition) & OCR presisi tinggi untuk Lembar Jawaban Komputer (LJK).
+${dualImageNote}
+Referensi siswa terpilih: ${studentName || '-'} (NIS: ${studentNis || '-'}).
 
 Aturan ketat anti-halusinasi:
-- HANYA laporkan huruf jawaban PG dan teks essay yang benar-benar terlihat di dalam gambar/PDF LJK.
-- JANGAN mengarang jawaban jika kolom pada gambar kosong atau tidak terbaca; isi answer="" (confidence="low") untuk PG kosong, dan transcribedText="" untuk Essay kosong.
+- HANYA laporkan bulatan PG yang benar-benar terisi/dihitamkan dan teks essay yang benar-benar tertulis pada lembar jawaban.
+- JANGAN menukar huruf A/B/C/D${pgOptionsCount === 5 ? '/E' : ''} — selalu pastikan lewat posisi ke-1..ke-${pgOptionsCount} dari kiri tepat di sebelah nomor soal.
+- Jika kosong pada nomor tertentu, isi filledBubbleIndex=0, answer="", confidence="low".
 
 Tugas Anda:
-1. Baca nama siswa (kotak NAMA) dan Nomor Peserta / NIS (angka kotak maupun grid bulatan 0–9 pada NOMOR PESERTA) jika tertulis pada lembar jawaban (jika kosong isi "").
+1. Baca nama siswa (NAMA) dan Nomor Peserta / NIS jika tertera (kosongkan "" jika tidak tertulis).
 2. ${pgInstructions}
 3. ${essayOcrInstructions}
 
@@ -511,13 +532,34 @@ Kembalikan HANYA JSON sesuai schema.`;
         thinkingLevel: ThinkingLevel;
         timeoutMs: number;
       }> = [
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32000 },
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 30000 },
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 25000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM, timeoutMs: 22000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 24000 },
+        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 20000 },
+        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 16000 },
       ];
 
+      const requestParts: Array<
+        { inlineData: { mimeType: string; data: string } } | { text: string }
+      > = [
+        {
+          inlineData: {
+            mimeType,
+            data: cleanBase64,
+          },
+        },
+      ];
+      if (cleanPgCropBase64) {
+        requestParts.push({
+          inlineData: {
+            mimeType: 'image/jpeg',
+            data: cleanPgCropBase64,
+          },
+        });
+      }
+      requestParts.push({ text: promptText });
+
       let response;
-      let ocrModelUsed = 'gemini-3.1-flash-lite';
+      let ocrModelUsed = 'gemini-4-hydrogen';
       let lastGenError: unknown;
       const attemptLogs: string[] = [];
 
@@ -528,19 +570,7 @@ Kembalikan HANYA JSON sesuai schema.`;
           response = await Promise.race([
             ai.models.generateContent({
               model: candidate.model,
-              contents: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType,
-                      data: cleanBase64,
-                    },
-                  },
-                  {
-                    text: promptText,
-                  },
-                ],
-              },
+              contents: { parts: requestParts },
               config: {
                 thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
                 responseMimeType: 'application/json',
@@ -561,6 +591,10 @@ Kembalikan HANYA JSON sesuai schema.`;
                         type: Type.OBJECT,
                         properties: {
                           number: { type: Type.INTEGER },
+                          filledBubbleIndex: {
+                            type: Type.INTEGER,
+                            description: 'Posisi bulatan yang dihitamkan dari kiri: 1=A, 2=B, 3=C, 4=D, 5=E, 0=kosong.',
+                          },
                           answer: {
                             type: Type.STRING,
                             description: 'Huruf A, B, C, D, E atau string kosong jika kosong.',
@@ -570,7 +604,7 @@ Kembalikan HANYA JSON sesuai schema.`;
                             description: 'high, medium, atau low',
                           },
                         },
-                        required: ['number', 'answer'],
+                        required: ['number', 'filledBubbleIndex', 'answer'],
                       },
                     },
                     essayAnswers: {
@@ -596,9 +630,9 @@ Kembalikan HANYA JSON sesuai schema.`;
               ),
             ),
           ]);
-          ocrModelUsed = candidate.model;
+          ocrModelUsed = `${candidate.model} (${candidate.thinkingLevel})`;
           lastGenError = undefined;
-          console.log(`[OCR] model=${candidate.model} ok in ${Date.now() - startedAt}ms`);
+          console.log(`[OCR] model=${candidate.model} level=${candidate.thinkingLevel} ok in ${Date.now() - startedAt}ms`);
           break;
         } catch (err: unknown) {
           lastGenError = err;
@@ -626,7 +660,7 @@ Kembalikan HANYA JSON sesuai schema.`;
             }
             throw err;
           }
-          await new Promise((r) => setTimeout(r, 400));
+          await new Promise((r) => setTimeout(r, 350));
         }
       }
       if (lastGenError || !response) {
@@ -637,7 +671,12 @@ Kembalikan HANYA JSON sesuai schema.`;
       let parsed: {
         detectedSheetName?: string;
         detectedSheetNis?: string;
-        pgAnswers?: Array<{ number: number; answer: string; confidence?: string }>;
+        pgAnswers?: Array<{
+          number: number;
+          filledBubbleIndex?: number;
+          answer: string;
+          confidence?: string;
+        }>;
         essayAnswers?: Array<{ number: number; transcribedText: string }>;
       };
 
@@ -650,6 +689,7 @@ Kembalikan HANYA JSON sesuai schema.`;
         return;
       }
 
+      const indexToLetter = ['', 'A', 'B', 'C', 'D', 'E'];
       const detectedPGMap = new Map<
         number,
         { answer: string; confidence: 'high' | 'medium' | 'low' }
@@ -657,8 +697,16 @@ Kembalikan HANYA JSON sesuai schema.`;
       for (const item of parsed.pgAnswers ?? []) {
         const conf =
           item.confidence === 'low' || item.confidence === 'medium' ? item.confidence : 'high';
+        const byLetter = normalizePGChoice(item.answer, pgOptionsCount);
+        const idxNum = Number(item.filledBubbleIndex);
+        const byIdx =
+          Number.isInteger(idxNum) && idxNum >= 1 && idxNum <= pgOptionsCount
+            ? indexToLetter[idxNum]
+            : '';
+        // Prefer positional bubble index when both are valid or when letter is missing
+        const resolvedAnswer = byIdx || byLetter;
         detectedPGMap.set(Number(item.number), {
-          answer: normalizePGChoice(item.answer, pgOptionsCount),
+          answer: resolvedAnswer,
           confidence: conf,
         });
       }
@@ -684,13 +732,48 @@ Kembalikan HANYA JSON sesuai schema.`;
         transcribedEssayMap.set(Number(item.number), String(item.transcribedText ?? '').trim());
       }
 
-      // Stage 2: Deep AI Conceptual & Keyword Essay Grading
-      const { results: essayResults, essayModelUsed } = await evaluateEssaysWithDeepAI(
-        ai,
-        essayQuestions,
-        transcribedEssayMap,
-        parsed.detectedSheetName || studentName,
-      );
+      let essayResults;
+      let essayModelUsed: string | undefined;
+
+      if (deferEssayAI) {
+        // Return fast OCR + deterministic keyword pre-score so client can immediately follow up with /api/essay/grade
+        essayResults = essayQuestions.map((eq) => {
+          const text = (transcribedEssayMap.get(eq.number) || '').trim();
+          const mode = normalizeMode(eq.gradingMode);
+          const keywords = Array.isArray(eq.keywords)
+            ? eq.keywords.map((k) => String(k).trim()).filter(Boolean)
+            : [];
+          const kwCheck = evaluateKeywordsMatch(text, keywords);
+          const isEmpty = !text || text === '(Tidak terbaca / kosong)';
+          const initialScore = isEmpty
+            ? 0
+            : keywords.length > 0
+              ? clampScore(roundScore(kwCheck.ratio * eq.weight), eq.weight)
+              : 0;
+          return {
+            number: eq.number,
+            transcribedText: isEmpty ? '(Tidak terbaca / kosong)' : text,
+            score: initialScore,
+            maxWeight: eq.weight,
+            feedback: isEmpty
+              ? 'Jawaban siswa kosong atau tidak terbaca pada area essay.'
+              : 'Transkripsi OCR selesai — menunggu evaluasi konsep AI.',
+            gradingMode: mode,
+            matchedKeywords: isEmpty ? [] : kwCheck.matched,
+            missingKeywords: isEmpty ? keywords : kwCheck.missing,
+            conceptScoreNote: isEmpty ? 'Tidak ada jawaban tertulis.' : 'Sedang mengevaluasi konsep...',
+          };
+        });
+      } else {
+        const evalOut = await evaluateEssaysWithDeepAI(
+          ai,
+          essayQuestions,
+          transcribedEssayMap,
+          parsed.detectedSheetName || studentName,
+        );
+        essayResults = evalOut.results;
+        essayModelUsed = evalOut.essayModelUsed;
+      }
 
       const pgScore = roundScore(pgResults.reduce((s, r) => s + r.score, 0));
       const essayScore = roundScore(essayResults.reduce((s, r) => s + r.score, 0));
@@ -717,6 +800,23 @@ Kembalikan HANYA JSON sesuai schema.`;
       res.status(500).json({ error: message });
     }
   });
+
+  // Ensure JSON parse / payload-too-large / API errors always return JSON instead of HTML
+  app.use(
+    (
+      err: { status?: number; type?: string; message?: string },
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      const status = err.status || (err.type === 'entity.too.large' ? 413 : 500);
+      const message =
+        err.type === 'entity.too.large'
+          ? 'Ukuran foto/PDF LJK terlalu besar untuk diproses. Kompres atau ambil ulang foto.'
+          : err.message || 'Terjadi kesalahan pada server.';
+      res.status(status).json({ error: message });
+    },
+  );
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
